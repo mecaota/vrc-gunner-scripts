@@ -7,7 +7,7 @@ A generic projectile shooting library for VRChat worlds (UdonSharp).
 - Receivers derive from `GunnerHitReceiver` and override only what they need
 - Built-in fire and impact sounds and impact particles on the rig, and `GunnerAutoAim` to aim at and shoot players whose feet are inside a box
 
-Status: early (0.19.1). APIs will change.
+Status: early (0.20.0). APIs will change.
 
 Requires Unity 6000.0.67f1 and VRChat Worlds SDK 3.10.0 or later. UdonSharp is included in the SDK.
 
@@ -27,7 +27,7 @@ Download `com.mecaota.gunner-x.y.z.zip` from [Releases](https://github.com/mecao
 
 1. **Emitters.** Each emitter is a `GunnerEmitter` component that holds its settings. Row 1 of its Target Rotation Transform list (`turns`) is the aim: shots leave from it, and its +Z axis is the shooting direction (the rest direction when nothing aims it). Put the emitter's own Transform in row 1. The order of the rig's `muzzles` list gives the emitter numbers. A rig has up to 16 emitters (`GunnerController.MaxEmitters`). Each emitter can have its own `ParticleSystem` in `shotParticle` (World simulation space) for the visible shot.
 2. **The rig.** `GunnerController` owns everything else: aiming, hit tests, the synced hit records and the receiver list. It uses Manual sync, so it cannot share a GameObject with VRC Object Sync (put it on a child). Shooting takes ownership of the rig.
-3. **Single shots.** `Fire()` shoots once from every Single emitter in the aim set (all by default). `_FireWith(emitter, payload)` shoots a single shot from one emitter, whatever its fire mode, with an integer payload, and `_FireVolley(payload, mask, offsets)` picks the emitters with a bit mask and adds per-emitter angle offsets. A shot that hits travels at its emitter's `shotSpeed`; receivers hear about the hit when it arrives.
+3. **Single shots.** `Fire()` shoots once from every Single emitter in the aim set (all by default). `_FireWith(emitter, payload)` shoots a single shot from one emitter, whatever its fire mode, with an integer payload, and `_FireVolley(payload, mask, offsets)` picks the emitters with a bit mask and adds per-emitter angle offsets. A shot that hits travels at its emitter's `shotSpeed`; receivers hear about the hit when it arrives. With `recheckOnImpact` (on by default), when a shot that hit a player arrives, that player's own device checks again at that moment and drops the hit there if the body has moved away.
 4. **Streams.** A stream keeps emitting particles while it runs. `StartStream()` / `StopStream()` (or `_StartStreamWith(payload)`) start and stop it on the Stream emitters in the aim set. With no Stream emitter in the aim set, `StartStream()` does nothing. `StopStream()` only stops a stream this device started. A stream hits again every `streamHitInterval` while its particles touch something. With a pre-fire clip, the stream starts at the clip's signal, like a single shot (see Pre-fire animation).
 5. **Trigger helpers.** Each emitter has a fire mode (`fireMode`: Single or Stream). `TriggerDown()` calls `StartStream()` and then `Fire()`. `TriggerUp()` calls `StopStream()`.
 6. **Hit records.** Each hit becomes a record that the rig syncs to everyone. The sync always holds 16 records (`SyncSlots`, a ring); `maxHits` (1-16) only limits how many this device uses, so Android can use fewer and still match PC. Receivers read the current hit from the rig's `hit*` fields: `hitKind` (`KindWorld`, `KindMoving`, `KindPlayer`), `hitIndex` (moving object index or playerId), `hitBone`, `hitPoint`, `hitLocal`, `hitEmitter`, `hitPayload`, `hitStream`, `hitReplay` (restored for a late joiner; skip effects) and `hitResolved`.
@@ -57,6 +57,7 @@ On the rig:
 | `muzzles` | empty | The `GunnerEmitter`s. The order gives the emitter numbers (`GunnerPre<n>`, `useEmitters`, `emitterSwitches`). |
 | `maxHits` | 16 | Hit records this device uses (1-16). |
 | `playerRadius` | 0.12 | Body radius as a share of the player's eye height. |
+| `recheckOnImpact` | on | On the hit player's own device, check again when the shot reaches the body; drop the hit there if the body has moved away. Turn off for the old behavior (decided only when fired). |
 | `boneFollow` | off | Initial state: whether linked bones turn with the aim at start. Switch at runtime with `BoneFollowOn` / `BoneFollowOff`. |
 
 On each `GunnerEmitter`:

@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-12
+
+### Changed / 変更
+
+- Single shots that hit a player are now checked again on that player's own device at the moment the shot reaches the body. If the body has moved away (dodged, teleported, respawned), the hit does not count on that device: receivers on that device are not told (no `_OnHit`, no impact sound or impact particles). Other devices still show the hit. This is on by default (`recheckOnImpact`), so existing worlds change behavior; turn it off on a rig to keep the old behavior (the hit was decided only when the shot was fired). A shot decided as a miss when fired still never hits. Streams are not rechecked.
+- プレイヤーに当たった単発の弾は、ぶつかる位置まで来た瞬間に、撃たれた本人の端末でもう一度体に触れているかを確かめるようになりました。体がその場から動いて外れていれば(避けた、テレポートした、リスポーンしたなど)、本人の端末では当たりにならず、受け手にも知らされません(`_OnHit` は呼ばれず、着弾音や着弾パーティクルも出ません)。ほかの端末ではこれまでどおり当たりになります。この動きは既定でオン(`recheckOnImpact`)のため、既存のワールドでも挙動が変わります。これまでどおり撃った瞬間だけで決めるには、rig でオフにしてください。撃った瞬間に外れと決まった弾は、これまでどおり当たりません。連射は確かめ直しません。
+
 ## [0.19.1] - 2026-11-25
 
 ### Fixed / 修正

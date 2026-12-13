@@ -27,8 +27,8 @@ Unity 6000.0.67f1 と、VRChat Worlds SDK 3.10.0 以上が必要です。UdonSha
 
 1. **射出口** — 射出口は、設定を持つ `GunnerEmitter` コンポーネントです。Target Rotation Transform の一覧（`turns`）の 1 行目が狙いの Transform で、弾はそこから出て、その +Z 軸の向きへ飛びます（狙いで回されていないときは、この向きが初期の向きです）。1 行目には射出口自身の Transform を入れます。rig の `muzzles` の並び順が、射出口の番号になります。1 つの rig に置ける射出口は 16 個までです（`GunnerController.MaxEmitters`）。射出口ごとに、目に見える弾として `ParticleSystem` を `shotParticle` に入れられます（シミュレーション空間は World）。
 2. **rig** — それ以外はすべて `GunnerController` が受け持ちます。狙い、当たり判定、同期する当たりの記録、受け手の一覧です。同期の方式が Manual なので、VRC Object Sync と同じ GameObject には置けません（子に置いてください）。撃つと、その端末が rig のオーナー権を取ります。
-3. **単発** — `Fire()` は、狙う射出口の組（既定ではすべて）のうち、撃ち方が Single（単発）の射出口から 1 回ずつ撃ちます。`_FireWith(emitter, payload)` は、撃ち方にかかわらず 1 つの射出口から、整数の payload を付けて単発を撃ちます。`_FireVolley(payload, mask, offsets)` は、ビットマスクで射出口を選び、射出口ごとに角度のずれを足して撃ちます。当たる弾は、射出口の `shotSpeed` の速さで飛びます。受け手が当たりを知るのは、弾が届いたときです。
-4. **連射** — 連射は、続いている間パーティクルを出し続けます。`StartStream()` / `StopStream()`（または `_StartStreamWith(payload)`）で、狙う射出口の組のうち撃ち方が Stream（連射）の射出口の連射を始め、止めます。狙う射出口の組に Stream の射出口がなければ、`StartStream()` は何もしません。`StopStream()` が止めるのは、この端末で始めた連射だけです。連射は、パーティクルが何かに触れている間、`streamHitInterval` ごとに繰り返し当たります。撃つ前のクリップがある場合、連射は単発と同じく、クリップの合図で始まります（「撃つ前のアニメーション」を参照）。
+3. **単発** — `Fire()` は、狙う射出口の組（既定ではすべて）のうち、撃ち方が Single（日本語の表示では「単発」。以下同じように括弧で添えます）の射出口から 1 回ずつ撃ちます。`_FireWith(emitter, payload)` は、撃ち方にかかわらず 1 つの射出口から、整数の payload を付けて単発を撃ちます。`_FireVolley(payload, mask, offsets)` は、ビットマスクで射出口を選び、射出口ごとに角度のずれを足して撃ちます。当たる弾は、射出口の `shotSpeed` の速さで飛びます。受け手が当たりを知るのは、弾が届いたときです。
+4. **連射** — 連射は、続いている間パーティクルを出し続けます。`StartStream()` / `StopStream()`（または `_StartStreamWith(payload)`）で、狙う射出口の組のうち撃ち方が Stream（「連射」）の射出口の連射を始め、止めます。狙う射出口の組に Stream の射出口がなければ、`StartStream()` は何もしません。`StopStream()` が止めるのは、この端末で始めた連射だけです。連射は、パーティクルが何かに触れている間、`streamHitInterval` ごとに繰り返し当たります。撃つ前のクリップがある場合、連射は単発と同じく、クリップの合図で始まります（「撃つ前のアニメーション」を参照）。
 5. **トリガー用の補助メソッド** — 射出口にはそれぞれ撃ち方（`fireMode`: Single か Stream）があります。`TriggerDown()` は `StartStream()` を呼んでから `Fire()` を呼びます。`TriggerUp()` は `StopStream()` を呼びます。
 6. **当たりの記録** — 当たりは 1 つずつ記録になり、rig がそれを全員に同期します。同期する記録は常に 16 件です（`SyncSlots`、リングバッファ）。`maxHits`（1〜16）は、この端末が使う件数を絞るだけなので、Android で少なくしても PC と食い違いません。受け手は、今の当たりを rig の `hit*` の欄から読みます。`hitKind`（`KindWorld`、`KindMoving`、`KindPlayer`）、`hitIndex`（動くオブジェクトの番号か playerId）、`hitBone`、`hitPoint`、`hitLocal`、`hitEmitter`、`hitPayload`、`hitStream`、`hitReplay`（後から入室した人のために復元した記録。演出は飛ばしてください）、`hitResolved` です。
 
@@ -54,7 +54,7 @@ rig の欄:
 
 | 欄 | 既定値 | 意味 |
 |---|---|---|
-| `muzzles` | 空 | `GunnerEmitter` を並べます。並び順が射出口の番号になります（`GunnerPre<n>`、`useEmitters`、`emitterSwitches` がこの番号を使います）。 |
+| `muzzles`（Emitters「射出口」） | 空 | `GunnerEmitter` を並べます。並び順が射出口の番号になります（`GunnerPre<n>`、`useEmitters`、`emitterSwitches` がこの番号を使います）。 |
 | `maxHits` | 16 | この端末が使う当たりの記録の数（1〜16）。 |
 | `playerRadius` | 0.12 | 体の半径。プレイヤーの目の高さに対する割合です。 |
 | `boneFollow` | オフ | 初期状態。開始時に、連動するボーンを狙いに合わせて回すかどうか。実行中は `BoneFollowOn` / `BoneFollowOff` で切り替えます。 |
@@ -64,7 +64,7 @@ rig の欄:
 | 欄 | 既定値 | 意味 |
 |---|---|---|
 | `turns`（Target Rotation Transform） | 行なし | 1 行目: 狙いの Transform（弾はここから出る。+Z = 初期の向き）。2 行目以降: 連動するボーン（先端 → 根元）。 |
-| `turnLimits`（Limit） | 行なし（新しく足した行の値は 60） | 行ごとの回せる角度の上限（度）。1 行目: 初期の向きからの角度。ボーンの行: ボーン 1 本あたりの角度。0 = 回さない。 |
+| `turnLimits`（Target Rotation Transform の一覧の Limit「可動域」の列） | 行なし（新しく足した行の値は 60） | 行ごとの回せる角度の上限（度）。1 行目: 初期の向きからの角度。ボーンの行: ボーン 1 本あたりの角度。0 = 回さない。 |
 | `fireMode` | Single | Single か Stream。`TriggerDown` と手に持つコントローラーで、この射出口がどう撃つか。 |
 | `shotSpeed` | 25 | m/秒。 |
 | `maxRange` | 30 | m。 |
@@ -119,7 +119,7 @@ rig は、開始時に射出口の値をコピーします。エディターの 
 
 ### 撃つ前のアニメーション
 
-rig に `fireAnimator` を設定し、各射出口に `preFireClip`（必要なら `postFireClip` も）を設定して、rig の **Sync Animator** を押します。すると、`_FireWith(emitter, payload)` による単発はクリップを流し、クリップの Animation Event が `_AnimFire` を呼んだとき（`SendCustomEvent`）に撃ちます。クリップは撃ったあとも最後まで流れるので、クリップのうちイベントより後ろの部分が、元に戻るまでの待ち時間になります。`GunnerAutoAim` も、それまで狙いと連動するボーンを保ちます。クリップが終わるまでは、撃つ前のクリップを持つ射出口への `_FireWith` は、さらに呼んでも無視されます。イベントのないクリップ（またはイベントが届かないクリップ）は、撃たずに終わります。`postFireClip` の途中で新しく撃つと、`postFireClip` は途中で打ち切られます。元の姿勢への切り替えは一瞬なので、`postFireClip` は元の姿勢で終わるようにしてください。`preFireClip` のない射出口は、すぐに撃ちます。
+rig に `fireAnimator` を設定し、各射出口に `preFireClip`（必要なら `postFireClip` も）を設定して、rig の **Sync Animator**（「Animator にそろえる」）を押します。すると、`_FireWith(emitter, payload)` による単発はクリップを流し、クリップの Animation Event が `_AnimFire` を呼んだとき（`SendCustomEvent`）に撃ちます。クリップは撃ったあとも最後まで流れるので、クリップのうちイベントより後ろの部分が、元に戻るまでの待ち時間になります。`GunnerAutoAim` も、それまで狙いと連動するボーンを保ちます。クリップが終わるまでは、撃つ前のクリップを持つ射出口への `_FireWith` は、さらに呼んでも無視されます。イベントのないクリップ（またはイベントが届かないクリップ）は、撃たずに終わります。`postFireClip` の途中で新しく撃つと、`postFireClip` は途中で打ち切られます。元の姿勢への切り替えは一瞬なので、`postFireClip` は元の姿勢で終わるようにしてください。`preFireClip` のない射出口は、すぐに撃ちます。
 
 連射の開始（`StartStream`、`_StartStreamWith`）も同じように待ちます。狙う射出口の組の Stream の射出口のうち、撃つ前のクリップを持つ最初の 1 つのクリップを待ち、`_AnimFire` で連射を始めます。連射は、クリップと `postFireClip` が終わったあとも続きます。合図の前に `StopStream()` を呼ぶと、連射の開始は取り消されます（クリップは最後まで流れます）。ほかの撃つ前のクリップが流れている間の連射の開始は、単発と同じ決まりに従います。その射出口に撃つ前のクリップがあれば無視され、なければすぐに始まります。ほかの端末では、合図の時点で連射が始まって見えます。
 
@@ -152,6 +152,7 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 | `fireInterval` | 3 | 撃つ間隔（秒）。ある `_FireWith` から次の `_FireWith` までを数えます。撃つ時刻の `interval` 1〜2 回分前から狙い始めます。撃つ前のクリップがこれより長いと、次の弾はクリップが終わるまで待ちます。 |
 | `aimHeight` | 0.7 | 狙う高さ。的の目の高さに対する割合です。 |
 | `emitterSwitches` | 空 | 射出口ごとの印の GameObject を、射出口の順に並べます。印が非アクティブの射出口は使いません。空の要素や、要素のない射出口は常に使います。使える射出口がなければ撃ちません。 |
+| `firePayloads` | 空 | 射出口ごとの payload（`_FireWith` に渡す整数）を、射出口の順に並べます。要素のない射出口では 0 を渡します。射出口を並べ替えたり外したりすると番号が変わるので、そのときはこの配列も並べ直してください。 |
 
 しくみ:
 
@@ -165,7 +166,7 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 ## はじめての使い方
 
 1. 空の GameObject を作り、`GunnerController` を追加します。VRC Object Sync と同じ GameObject には置けないので、子を使ってください。
-2. 射出口ごとに rig の子の GameObject を作り、`GunnerEmitter` を追加します。インスペクターで、各点検の **Fix** を押します。これで、射出口が自分の Target Rotation Transform の 1 行目に入り、その下に `Shot` のパーティクルが追加され、rig の **Emitters** の一覧に加わります。撃ちたい向きに +Z が向くように回してください。
+2. 射出口ごとに rig の子の GameObject を作り、`GunnerEmitter` を追加します。インスペクターで、各点検の **Fix**（「直す」）を押します。これで、射出口が自分の Target Rotation Transform の 1 行目に入り、その下に `Shot` のパーティクルが追加され、rig の **Emitters**（「射出口」）の一覧に加わります。撃ちたい向きに +Z が向くように回してください。
 3. 発射音・着弾音と着弾のパーティクルを使うには、各 `GunnerEmitter` に AudioSource と着弾のパーティクルを設定します。それ以外のことには、`GunnerHitReceiver` を継承した自作の受け手を追加します。
 4. 自分のスクリプトから `TriggerDown()` / `TriggerUp()` を呼びます。
 5. **Tools > Gunner > Check Window** を開き、一覧に出たものを直します。
@@ -174,13 +175,13 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 
 ## エディターの機能
 
-インスペクターの一覧（Emitters、Receivers、Moving objects、Target Rotation Transform）は、VRC Constraint の Sources と同じように使えます。ドラッグで並べ替え、+ で空の行を足し、- で選んだ行を外します。複数のオブジェクトを選んでいる間は編集できません。
+インスペクターの一覧は、VRC Constraint の Sources と同じように使えます。対象は Emitters、Receivers、Moving objects（「射出口」「受け手」「動く物」）と、Target Rotation Transform の一覧です。ドラッグで並べ替え、+ で空の行を足し、- で選んだ行を外します。複数のオブジェクトを選んでいる間は編集できません。
 
 **Tools > Gunner > Check Window** は、開いているシーンのすべての UdonSharp コンポーネントの問題を一覧にします。行をクリックするとそのオブジェクトが選択され、**Fix** で直せるものを直します。同じ点検は、各インスペクターにも出ます。
 
 ### 言語
 
-インスペクターと Check Window の下に **Language** のポップアップがあり、Follow the editor、日本語、English から選べます。選んだものは EditorPrefs に保存されます。
+インスペクターと Check Window の下に **Language**（「言語」）のポップアップがあり、Follow the editor（「エディタに合わせる」）、日本語、English から選べます。選んだものは EditorPrefs に保存されます。
 
 ## ほかのパッケージから拡張する
 
@@ -193,7 +194,7 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 
 すべての版の変更は [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
-## 未リリースの変更
+## 0.18.0 での変更
 
 互換性のない変更です。`GunnerRig` を `GunnerController` に改名し、`GunnerStream` をそこへ統合しました。射出口の `pivot`、`linkBones` と可動域は、1 つの Target Rotation Transform の一覧になりました。古い値を移すには、Check Window で各射出口の **Fix** を押してください。`GameObject > Gunner` のメニューは削除しました。コンポーネントは手で追加してください（「はじめての使い方」を参照）。射出口は VRC Position Constraint でボーンに追従します（「ボーン」を参照）。
 

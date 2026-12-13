@@ -1,243 +1,261 @@
 # Gunner
 
-A generic projectile shooting library for VRChat worlds (UdonSharp).
+VRChat ワールド（UdonSharp）向けの、弾を撃つための汎用ライブラリです。
 
-- Emitters, aiming, single shots and streams
-- Synced hit records (world, moving objects, players) delivered to hit receivers
-- Receivers derive from `GunnerHitReceiver` and override only what they need
-- Built-in fire and impact sounds and impact particles on the rig, and `GunnerAutoAim` to aim at and shoot players whose feet are inside a box
+- 射出口、狙い、単発、連射
+- 当たりの記録（ワールド、動くオブジェクト、プレイヤー）を同期し、受け手に届けます
+- 受け手は `GunnerHitReceiver` を継承し、必要なものだけを override します
+- 発射音・着弾音と着弾のパーティクルを rig に内蔵しています。足が箱の中にあるプレイヤーを狙って撃つ `GunnerAutoAim` もあります
 
-Status: early (0.19.1). APIs will change.
+開発の初期段階です（0.19.1）。API は今後変わります。
 
-Requires Unity 6000.0.67f1 and VRChat Worlds SDK 3.10.0 or later. UdonSharp is included in the SDK.
+Unity 6000.0.67f1 と、VRChat Worlds SDK 3.10.0 以上が必要です。UdonSharp は SDK に含まれています。
 
-## Install
+## インストール
 
-### From VCC (VRChat Creator Companion) / ALCOM
+### VCC（VRChat Creator Companion）/ ALCOM から
 
-1. Open the [distribution page](https://github.pito.run/vrc-gunner-scripts/) and click "Add to VCC" at the top to add the repository.
-   - If the button does nothing, open VCC `Settings` → `Packages` → `Add Repository` and paste `https://github.pito.run/vrc-gunner-scripts/index.json`.
-2. Open your world project with "Manage Project" and add "Gunner".
+1. [配布ページ](https://github.pito.run/vrc-gunner-scripts/)を開き、上部の「Add to VCC」を押してリポジトリを追加します。
+   - ボタンが反応しない場合は、VCC の `Settings` → `Packages` → `Add Repository` に `https://github.pito.run/vrc-gunner-scripts/index.json` を貼り付けます。
+2. ワールドのプロジェクトを「Manage Project」で開き、「Gunner」を追加します。
 
-### Manual install
+### 手動インストール
 
-Download `com.mecaota.gunner-x.y.z.zip` from [Releases](https://github.com/mecaota/vrc-gunner-scripts/releases) and extract it to `Packages/com.mecaota.gunner/` in your Unity project (a `.unitypackage` is also available).
+[Releases](https://github.com/mecaota/vrc-gunner-scripts/releases) から `com.mecaota.gunner-x.y.z.zip` をダウンロードし、Unity プロジェクトの `Packages/com.mecaota.gunner/` に展開してください（`.unitypackage` 版もあります）。
 
-## How shooting works
+## 撃つしくみ
 
-1. **Emitters.** Each emitter is a `GunnerEmitter` component that holds its settings. Row 1 of its Target Rotation Transform list (`turns`) is the aim: shots leave from it, and its +Z axis is the shooting direction (the rest direction when nothing aims it). Put the emitter's own Transform in row 1. The order of the rig's `muzzles` list gives the emitter numbers. A rig has up to 16 emitters (`GunnerController.MaxEmitters`). Each emitter can have its own `ParticleSystem` in `shotParticle` (World simulation space) for the visible shot.
-2. **The rig.** `GunnerController` owns everything else: aiming, hit tests, the synced hit records and the receiver list. It uses Manual sync, so it cannot share a GameObject with VRC Object Sync (put it on a child). Shooting takes ownership of the rig.
-3. **Single shots.** `Fire()` shoots once from every Single emitter in the aim set (all by default). `_FireWith(emitter, payload)` shoots a single shot from one emitter, whatever its fire mode, with an integer payload, and `_FireVolley(payload, mask, offsets)` picks the emitters with a bit mask and adds per-emitter angle offsets. A shot that hits travels at its emitter's `shotSpeed`; receivers hear about the hit when it arrives.
-4. **Streams.** A stream keeps emitting particles while it runs. `StartStream()` / `StopStream()` (or `_StartStreamWith(payload)`) start and stop it on the Stream emitters in the aim set. With no Stream emitter in the aim set, `StartStream()` does nothing. `StopStream()` only stops a stream this device started. A stream hits again every `streamHitInterval` while its particles touch something. With a pre-fire clip, the stream starts at the clip's signal, like a single shot (see Pre-fire animation).
-5. **Trigger helpers.** Each emitter has a fire mode (`fireMode`: Single or Stream). `TriggerDown()` calls `StartStream()` and then `Fire()`. `TriggerUp()` calls `StopStream()`.
-6. **Hit records.** Each hit becomes a record that the rig syncs to everyone. The sync always holds 16 records (`SyncSlots`, a ring); `maxHits` (1-16) only limits how many this device uses, so Android can use fewer and still match PC. Receivers read the current hit from the rig's `hit*` fields: `hitKind` (`KindWorld`, `KindMoving`, `KindPlayer`), `hitIndex` (moving object index or playerId), `hitBone`, `hitPoint`, `hitLocal`, `hitEmitter`, `hitPayload`, `hitStream`, `hitReplay` (restored for a late joiner; skip effects) and `hitResolved`.
+1. **射出口** — 射出口は、設定を持つ `GunnerEmitter` コンポーネントです。Target Rotation Transform の一覧（`turns`）の 1 行目が狙いの Transform で、弾はそこから出て、その +Z 軸の向きへ飛びます（狙いで回されていないときは、この向きが初期の向きです）。1 行目には射出口自身の Transform を入れます。rig の `muzzles` の並び順が、射出口の番号になります。1 つの rig に置ける射出口は 16 個までです（`GunnerController.MaxEmitters`）。射出口ごとに、目に見える弾として `ParticleSystem` を `shotParticle` に入れられます（シミュレーション空間は World）。
+2. **rig** — それ以外はすべて `GunnerController` が受け持ちます。狙い、当たり判定、同期する当たりの記録、受け手の一覧です。同期の方式が Manual なので、VRC Object Sync と同じ GameObject には置けません（子に置いてください）。撃つと、その端末が rig のオーナー権を取ります。
+3. **単発** — `Fire()` は、狙う射出口の組（既定ではすべて）のうち、撃ち方が Single（単発）の射出口から 1 回ずつ撃ちます。`_FireWith(emitter, payload)` は、撃ち方にかかわらず 1 つの射出口から、整数の payload を付けて単発を撃ちます。`_FireVolley(payload, mask, offsets)` は、ビットマスクで射出口を選び、射出口ごとに角度のずれを足して撃ちます。当たる弾は、射出口の `shotSpeed` の速さで飛びます。受け手が当たりを知るのは、弾が届いたときです。
+4. **連射** — 連射は、続いている間パーティクルを出し続けます。`StartStream()` / `StopStream()`（または `_StartStreamWith(payload)`）で、狙う射出口の組のうち撃ち方が Stream（連射）の射出口の連射を始め、止めます。狙う射出口の組に Stream の射出口がなければ、`StartStream()` は何もしません。`StopStream()` が止めるのは、この端末で始めた連射だけです。連射は、パーティクルが何かに触れている間、`streamHitInterval` ごとに繰り返し当たります。撃つ前のクリップがある場合、連射は単発と同じく、クリップの合図で始まります（「撃つ前のアニメーション」を参照）。
+5. **トリガー用の補助メソッド** — 射出口にはそれぞれ撃ち方（`fireMode`: Single か Stream）があります。`TriggerDown()` は `StartStream()` を呼んでから `Fire()` を呼びます。`TriggerUp()` は `StopStream()` を呼びます。
+6. **当たりの記録** — 当たりは 1 つずつ記録になり、rig がそれを全員に同期します。同期する記録は常に 16 件です（`SyncSlots`、リングバッファ）。`maxHits`（1〜16）は、この端末が使う件数を絞るだけなので、Android で少なくしても PC と食い違いません。受け手は、今の当たりを rig の `hit*` の欄から読みます。`hitKind`（`KindWorld`、`KindMoving`、`KindPlayer`）、`hitIndex`（動くオブジェクトの番号か playerId）、`hitBone`、`hitPoint`、`hitLocal`、`hitEmitter`、`hitPayload`、`hitStream`、`hitReplay`（後から入室した人のために復元した記録。演出は飛ばしてください）、`hitResolved` です。
 
-### Receivers
+### 受け手
 
-Derive from `GunnerHitReceiver`, override only what you need, and add the receiver to the rig's `receivers` list (or call `rig._Register(this)` at runtime).
+`GunnerHitReceiver` を継承して必要なものだけを override し、rig の `receivers` の一覧に加えます（実行中に `rig._Register(this)` を呼んでも構いません）。
 
-| Callback | Who | When |
+| コールバック | 呼ばれる端末 | 呼ばれるとき |
 |---|---|---|
-| `_OnFire(rig)` | everyone | A single shot leaves an emitter, or a stream starts. Read `fireEmitter`, `fireStream`, `fireReplay`, `firePayload`. |
-| `_OnHit(rig)` | everyone | A hit arrives. Read the `hit*` fields. |
-| `_OnHitGone(rig)` | everyone | An arrived hit was retired, cleared or overwritten. |
-| `_OnGunnerLateStep(rig)` | everyone | Every frame, only when `wantsLateStep` is on. `hitStart`, `hitWorld`, `hitLive` are filled for it. |
-| `_OnGunnerOwner(rig)` | everyone | The rig's owner changed. |
+| `_OnFire(rig)` | すべての端末 | 単発が射出口から出たとき、または連射が始まったとき。`fireEmitter`、`fireStream`、`fireReplay`、`firePayload` を読みます。 |
+| `_OnHit(rig)` | すべての端末 | 当たりが届いたとき。`hit*` の欄を読みます。 |
+| `_OnHitGone(rig)` | すべての端末 | 届いた当たりが、取り下げられたとき、消されたとき、上書きされたとき。 |
+| `_OnGunnerLateStep(rig)` | すべての端末 | `wantsLateStep` がオンのときだけ、毎フレーム。このコールバックのために、`hitStart`、`hitWorld`、`hitLive` に値が入ります。 |
+| `_OnGunnerOwner(rig)` | すべての端末 | rig のオーナーが変わったとき。 |
 
-The rig never reads the payload itself; receivers decide what it means.
+rig 自身は payload を読みません。何を意味するかは受け手が決めます。
 
-Other useful calls: `StopFire()` (retire shots still in flight, keep arrived hits), `ClearHits()` (clear every record), `_SetAimTarget` / `ResetAim`, `_SetAimEmitters(mask)`, `BoneFollowOn` / `BoneFollowOff` and `_SetCollision(on)`.
+ほかに使える呼び出し: `StopFire()`（飛んでいる途中の弾を取り下げ、届いた当たりは残す）、`ClearHits()`（記録をすべて消す）、`_SetAimTarget` / `ResetAim`、`_SetAimEmitters(mask)`、`BoneFollowOn` / `BoneFollowOff`、`_SetCollision(on)`。
 
-### Main fields and defaults
+### 主な欄と既定値
 
-On the rig:
+rig の欄:
 
-| Field | Default | Meaning |
+| 欄 | 既定値 | 意味 |
 |---|---|---|
-| `muzzles` | empty | The `GunnerEmitter`s. The order gives the emitter numbers (`GunnerPre<n>`, `useEmitters`, `emitterSwitches`). |
-| `maxHits` | 16 | Hit records this device uses (1-16). |
-| `playerRadius` | 0.12 | Body radius as a share of the player's eye height. |
-| `boneFollow` | off | Initial state: whether linked bones turn with the aim at start. Switch at runtime with `BoneFollowOn` / `BoneFollowOff`. |
+| `muzzles` | 空 | `GunnerEmitter` を並べます。並び順が射出口の番号になります（`GunnerPre<n>`、`useEmitters`、`emitterSwitches` がこの番号を使います）。 |
+| `maxHits` | 16 | この端末が使う当たりの記録の数（1〜16）。 |
+| `playerRadius` | 0.12 | 体の半径。プレイヤーの目の高さに対する割合です。 |
+| `boneFollow` | オフ | 初期状態。開始時に、連動するボーンを狙いに合わせて回すかどうか。実行中は `BoneFollowOn` / `BoneFollowOff` で切り替えます。 |
 
-On each `GunnerEmitter`:
+`GunnerEmitter` ごとの欄:
 
-| Field | Default | Meaning |
+| 欄 | 既定値 | 意味 |
 |---|---|---|
-| `turns` (Target Rotation Transform) | no rows | Row 1: the aim (shots leave from it, +Z = rest direction). Rows 2 and on: linked bones, tip to root. |
-| `turnLimits` (Limit) | no rows (a new row starts at 60) | Turn limit in degrees per row. Row 1: from the rest direction. A bone row: per bone. 0 = does not turn. |
-| `fireMode` | Single | Single or Stream: how the emitter shoots on `TriggerDown` and from the hand controller. |
-| `shotSpeed` | 25 | Metres per second. |
-| `maxRange` | 30 | Metres. |
-| `castRadius` | 0.05 | Hit test thickness (metres). |
-| `preFireClip` / `postFireClip` | empty | Clips played before and after a single shot or a stream start (see Pre-fire animation). Empty `preFireClip` = shoot at once. |
-| `streamRate` | 12 | Particles per second. |
-| `streamHitInterval` | 0.25 | Seconds between the stream's hit records. |
-| `streamCollide` | On | Whether the stream records hits. `_SetCollision(false)` switches it off for all emitters at runtime. |
-| `boneStrength` | 1 | Share of the aim the bones take (0-1). |
-| `boneSmooth` / `boneMinSpeed` / `boneMaxSpeed` | 10 / 30 / 0 | Follow speed. `boneMaxSpeed` 0 = no limit. |
+| `turns`（Target Rotation Transform） | 行なし | 1 行目: 狙いの Transform（弾はここから出る。+Z = 初期の向き）。2 行目以降: 連動するボーン（先端 → 根元）。 |
+| `turnLimits`（Limit） | 行なし（新しく足した行の値は 60） | 行ごとの回せる角度の上限（度）。1 行目: 初期の向きからの角度。ボーンの行: ボーン 1 本あたりの角度。0 = 回さない。 |
+| `fireMode` | Single | Single か Stream。`TriggerDown` と手に持つコントローラーで、この射出口がどう撃つか。 |
+| `shotSpeed` | 25 | m/秒。 |
+| `maxRange` | 30 | m。 |
+| `castRadius` | 0.05 | 当たり判定の太さ（m）。 |
+| `preFireClip` / `postFireClip` | 空 | 単発を撃つとき、または連射を始めるときの前後に流すクリップ（「撃つ前のアニメーション」を参照）。`preFireClip` が空ならすぐ撃つ。 |
+| `streamRate` | 12 | 1 秒あたりに出すパーティクルの数。 |
+| `streamHitInterval` | 0.25 | 連射の当たりを記録する間隔（秒）。 |
+| `streamCollide` | オン | 連射が当たりを記録するか。実行中に `_SetCollision(false)` を呼ぶと、すべての射出口でオフになります。 |
+| `boneStrength` | 1 | 狙いの角度のうち、ボーンが受け持つ割合（0〜1）。 |
+| `boneSmooth` / `boneMinSpeed` / `boneMaxSpeed` | 10 / 30 / 0 | 追従の速さ。`boneMaxSpeed` が 0 なら上限なし。 |
 
-Shots hit the layers in the emitter's particle system's **Collision > Collides With**, even when the Collision module is off; player layers are ignored there. Shots always hit players, including the rig's owner. An emitter without a particle system hits no layers (it can still hit players). The rig copies the emitters' values when it starts. In Play mode in the editor, a change on a `GunnerEmitter` takes effect at once, except the fire mode, `streamCollide`, the Target Rotation Transform list, the stream's `streamRate`, `maxRange` and `shotSpeed`, and whether the particle system's Collision module is on, which apply from the next Play. To be sure, Play again; to switch stream collision at runtime, use `_SetCollision(on)`. To join the stream into one line, turn on Trails on the emitter's particle system and set **Trails > Mode** to Ribbon. With Trails off, or Mode at Particles, the stream is not joined. The line's width is the particle system's own **Trails > Width over Trail**, over the whole line. A stream started again soon after it stopped joins the last particles of the previous one. If single shots share the particle system, they leave no trail while Mode is Ribbon; do not share it, or set Mode to Particles. Do not share one particle system between emitters that stream, or the Ribbon joins them across the emitters; use one per emitter.
+弾が当たるレイヤーは、射出口のパーティクルシステムの **Collision > Collides With** で決まります。Collision モジュールがオフでも、この値を使います。そこに入っているプレイヤーのレイヤーは無視されます。弾は、rig のオーナーも含めて、プレイヤーには必ず当たります。パーティクルシステムのない射出口は、どのレイヤーにも当たりません（プレイヤーには当たります）。
 
-### Bones
+rig は、開始時に射出口の値をコピーします。エディターの Play モードでは、`GunnerEmitter` を変えるとすぐに反映されます。ただし、以下のものは、次に Play したときから反映されます。
 
-- **Following a bone.** Add a VRC Position Constraint to the emitter's GameObject, with the bone as its Source. It moves the emitter but leaves its rotation to the aim, so the emitter can stay in its own row 1. Do not use a VRC Parent Constraint on a Transform in the list; it overwrites the aim.
-- **Rest direction.** The rest direction turns with the emitter's parent (for example the body), but not with a bone that only an animation turns. To make it follow such a bone, add the bone to the list, or put a child GameObject under the bone and use it as row 1 (no constraint needed).
-- **Linked bones.** Rows 2 and on turn with the aim: row 2 is the tip bone, and rows 3 and on must be its ancestors. The aim angle is split evenly across the bones, each up to its row's limit. They turn while bone follow is on (`boneFollow`, `BoneFollowOn`). `boneStrength` and the follow speeds are one set per emitter.
+- 撃ち方
+- `streamCollide`
+- Target Rotation Transform の一覧
+- 連射の `streamRate`・`maxRange`・`shotSpeed`
+- パーティクルシステムの Collision モジュールのオン・オフ
 
-Each emitter's list and bone fields apply to it alone. When emitters share a tip bone, the bones follow one of them at a time: the lowest-numbered one in the aim set when the bones start to turn. It stays in charge until the bones are back at rest, and the other emitters on that bone point the same way meanwhile.
+確実にするには、Play し直してください。実行中に連射の当たり判定を切り替えるには、`_SetCollision(on)` を使います。
 
-### Built-in sounds and impact particles
+連射を 1 本の線につなぐには、射出口のパーティクルシステムで Trails をオンにし、**Trails > Mode** を Ribbon にします。Trails がオフのときや、Mode が Particles のときは、つながりません。線の太さは、パーティクルシステム自身の **Trails > Width over Trail** で決まり、このカーブが線全体にかかります。止めてすぐに連射を始め直すと、前の連射で最後に出たパーティクルとつながります。単発が連射と同じパーティクルシステムを使っていると、Mode が Ribbon の間は単発に軌跡が残りません。共有しないか、Mode を Particles にしてください。連射する射出口どうしで 1 つのパーティクルシステムを共有すると、Ribbon が射出口をまたいでつながってしまいます。射出口ごとに 1 つずつ用意してください。
 
-`GunnerController` can play a fire sound and an impact sound, and burst particles at the hit point, by itself. All of them are set on each `GunnerEmitter`. Every device plays them from the fire and hit events; nothing extra is synced.
+### ボーン
 
-| Field | Default | Meaning |
+- **ボーンに追従させる** — 射出口の GameObject に VRC Position Constraint を追加し、Source にボーンを入れます。これは射出口を動かしますが、回転は狙いに任せるので、射出口は自分の 1 行目に入れたままにできます。一覧に入れた Transform には、VRC Parent Constraint を使わないでください。狙いを上書きしてしまいます。
+- **初期の向き** — 初期の向きは、射出口の親（たとえば体）と一緒に回ります。ただし、アニメーションでしか回らないボーンとは一緒に回りません。そうしたボーンに合わせるには、そのボーンを Target Rotation Transform の一覧に加えるか、ボーンの下に子の GameObject を置いて 1 行目に使います（コンストレイントは要りません）。
+- **連動するボーン** — 2 行目以降は、狙いと一緒に回ります。2 行目が先端のボーンで、3 行目以降はその祖先でなければなりません。狙いの角度はボーンに均等に割り振られ、各ボーンが回るのは、その行の上限までです。回るのは、ボーンの追従がオンの間です（`boneFollow`、`BoneFollowOn`）。`boneStrength` と追従の速さは、射出口ごとに 1 組です。
+
+各射出口の Target Rotation Transform の一覧とボーンの欄は、その射出口にだけかかります。複数の射出口が先端のボーンを共有しているときは、ボーンは一度に 1 つの射出口にだけ従います。従うのは、ボーンが回り始めた時点で狙う射出口の組に入っているもののうち、番号がいちばん小さい射出口です。ボーンが初期の向きに戻るまで、その射出口が受け持ち続けます。その間、同じボーンのほかの射出口も同じ方向を向きます。
+
+### 内蔵の音と着弾のパーティクル
+
+`GunnerController` だけで、発射音と着弾音を鳴らし、当たった点でパーティクルを噴き出せます。どれも `GunnerEmitter` ごとに設定します。どの端末も、発射と当たりのイベントからこれらを再生するので、同期するものは増えません。
+
+| 欄 | 既定値 | 意味 |
 |---|---|---|
-| `fireSource` / `impactSource` | empty | The AudioSource to play. Set the volume, pitch and range on it. Empty = silent. |
-| `fireClip` / `impactClip` | empty | The clip put on the source before it plays. Empty = the clip already on the source (with a source shared by several emitters, the clip put on it last). |
-| `fireMinInterval` / `impactMinInterval` | 0 | While the sound is playing, the next one is skipped until its playback position (the AudioSource's `time`) reaches this many seconds; once it ends, the next one plays. 0 = restart it every time. For example, 0.08 for impacts keeps a stream from sounding too busy. |
-| `impactParticle` | empty | Particles burst at the hit point (World simulation space, +Z = splash direction). Empty = none. |
-| `impactBurst` | 1 | Particles per hit (at least 1). |
+| `fireSource` / `impactSource` | 空 | 鳴らす AudioSource。音量、ピッチ、届く範囲は AudioSource で設定します。空 = 鳴らさない。 |
+| `fireClip` / `impactClip` | 空 | 鳴らす前に AudioSource に入れるクリップ。空 = AudioSource にもともと入っているクリップ（複数の射出口で AudioSource を共有しているときは、最後に入れられたクリップ）。 |
+| `fireMinInterval` / `impactMinInterval` | 0 | 音が鳴っている間は、再生位置（AudioSource の `time`）がこの秒数に達するまで、次の音を飛ばします。鳴り終わっていれば、次の音は鳴ります。0 = 毎回鳴らし直す。たとえば `impactMinInterval` を 0.08 にすると、連射の音が騒がしくなりすぎません。 |
+| `impactParticle` | 空 | 当たった点で噴き出すパーティクル（シミュレーション空間は World、+Z = 飛び散る向き）。空 = なし。 |
+| `impactBurst` | 1 | 1 回の当たりで出すパーティクルの数（1 以上）。 |
 
-- The fire sound source plays where it is (a stream start uses the first Stream emitter in the aim set with a fire sound source); place it near the emitter. The impact sound source and particles are moved to the hit point; place impact sound sources outside the rig, or moving them would move part of the rig. A source plays one sound at a time; the next sound restarts it. Records restored for a late joiner (`fireReplay`, `hitReplay`) and hits whose target is gone (`!hitResolved`) stay silent and show no particles.
-- There is no repeated fire sound during a stream; only the stream start plays the fire sound.
-- To shoot two kinds of shots from one place (for example a bullet and a web from the mouth), add two `GunnerEmitter`s there on separate GameObjects. Do not put the same Transform in row 1 of two emitters; they overwrite each other's aim every frame.
-- `TriggerDown()` and the hand controller's `emitter = -1` shoot from every emitter in the aim set at once, each in its own fire mode. `Fire()` shoots only the Single emitters. To shoot one kind only, use `_FireWith(emitter, payload)`, or narrow the aim set with `_SetAimEmitters(mask)` / `GunnerHandController.useEmitters`.
-- The hand-held ball aims at the point straight ahead of it, as far as the range (`maxRange`) of its `emitter`, at least 1 m. With `emitter = -1`, emitter 0's range is used. With an emitter number, only that emitter aims and shoots while the ball is held (`useEmitters` is ignored).
-- Udon cannot add `VRC_SpatialAudioSource` at runtime. Add it to the AudioSources in the editor.
+- 発射音の AudioSource は、置いた場所で鳴ります（連射の開始では、狙う射出口の組のうち、発射音の AudioSource を持つ最初の Stream の射出口のものを使います）。射出口の近くに置いてください。着弾音の AudioSource とパーティクルは、当たった点へ動かされます。着弾音の AudioSource は rig の外に置いてください。rig の中に置くと、動かしたときに rig の一部も動いてしまいます。1 つの AudioSource が鳴らす音は一度に 1 つで、次の音が来ると鳴らし直します。後から入室した人のために復元した記録（`fireReplay`、`hitReplay`）と、当たった相手がいなくなった当たり（`!hitResolved`）は、音を鳴らさず、パーティクルも出しません。
+- 連射の間に発射音を繰り返すことはありません。発射音が鳴るのは、連射の開始のときだけです。
+- 1 か所から 2 種類の弾を撃つには（たとえば口から弾と糸を撃つ）、そこに `GunnerEmitter` を 2 つ、別々の GameObject に置きます。同じ Transform を 2 つの射出口の 1 行目に入れないでください。毎フレーム、互いの狙いを上書きし合います。
+- `TriggerDown()` と、`emitter = -1` にした手に持つコントローラーは、狙う射出口の組のすべての射出口から、それぞれの撃ち方で一度に撃ちます。`Fire()` が撃つのは、Single の射出口だけです。1 種類だけを撃つには、`_FireWith(emitter, payload)` を使うか、`_SetAimEmitters(mask)` / `GunnerHandController.useEmitters` で狙う射出口の組を絞ります。
+- 手に持つ球は、球の正面にある、その `emitter` の射程（`maxRange`）だけ離れた点を狙います（距離は 1 m 以上）。`emitter = -1` のときは、射出口 0 の射程を使います。射出口の番号を入れたときは、球を持っている間、その射出口だけが狙って撃ちます（`useEmitters` は無視されます）。
+- Udon では、実行中に `VRC_SpatialAudioSource` を追加できません。エディターで AudioSource に追加しておいてください。
 
-### Pre-fire animation
+### 撃つ前のアニメーション
 
-Set `fireAnimator` on the rig, then `preFireClip` (and optionally `postFireClip`) on each emitter, and press **Sync Animator** on the rig. A single shot from `_FireWith(emitter, payload)` then plays the clip and shoots when its Animation Event calls `_AnimFire` (`SendCustomEvent`). The clip plays to its end after the shot, so the part of the clip after the event is the delay before returning; `GunnerAutoAim` also keeps the aim and the linked bones until then. Until the clip ends, further `_FireWith` calls with a pre-fire clip are ignored, and a clip without the event (or whose event does not arrive) ends without a shot. A new shot during `postFireClip` cuts it short. End `postFireClip` in the rest pose, because the switch to rest is instant. Emitters without `preFireClip` shoot at once. A stream start (`StartStream`, `_StartStreamWith`) waits the same way, on the clip of the first Stream emitter in the aim set that has one, and starts the stream at `_AnimFire`; the stream keeps going after the clip and `postFireClip` end. `StopStream()` before the signal cancels it (the clip still plays to its end). While another pre-fire clip plays, a stream start follows the single-shot rule: it is ignored if its emitters have a pre-fire clip, and starts at once if they have none. Other devices see the stream start at the signal. Keep the Animator's speed at 1 (and Update Mode at Normal), because the rig waits for the clip's length in real time. Put the `_AnimFire` Animation Event before the clip's end; a clip without it may play twice and does not shoot.
+rig に `fireAnimator` を設定し、各射出口に `preFireClip`（必要なら `postFireClip` も）を設定して、rig の **Sync Animator** を押します。すると、`_FireWith(emitter, payload)` による単発はクリップを流し、クリップの Animation Event が `_AnimFire` を呼んだとき（`SendCustomEvent`）に撃ちます。クリップは撃ったあとも最後まで流れるので、クリップのうちイベントより後ろの部分が、元に戻るまでの待ち時間になります。`GunnerAutoAim` も、それまで狙いと連動するボーンを保ちます。クリップが終わるまでは、撃つ前のクリップを持つ射出口への `_FireWith` は、さらに呼んでも無視されます。イベントのないクリップ（またはイベントが届かないクリップ）は、撃たずに終わります。`postFireClip` の途中で新しく撃つと、`postFireClip` は途中で打ち切られます。元の姿勢への切り替えは一瞬なので、`postFireClip` は元の姿勢で終わるようにしてください。`preFireClip` のない射出口は、すぐに撃ちます。
 
-- **Sync Animator** rebuilds, in the `fireAnimator`'s Animator Controller, every layer whose name starts with `Gunner_` and every parameter starting with `GunnerPre`: one bool `GunnerPre<n>` per emitter with a clip, and one layer per pre-fire clip. Each layer gets an Avatar Mask of the objects its clips animate, stored inside the controller. Other layers and parameters are left alone. The `Gunner_` layers go back where the first one was, so keep them together to keep their place among your layers. Edits to the generated layers are lost on the next press; adjust the clips instead.
-- Press it again after adding, removing or reordering emitters, or changing their clips. The rig's checks warn until you do.
-- Give emitters that move the same body part the same `preFireClip`; they then share one layer. With different clips, the upper layer wins.
-- Override Controllers are not supported.
-- Put the rig on the same GameObject as `fireAnimator`: Animation Events reach only that GameObject. If it is elsewhere, `_AnimFire` never arrives and the clip plays, possibly twice, without a shot.
-- Each emitter plays its own `postFireClip`, also when it shares its `preFireClip` with others.
+連射の開始（`StartStream`、`_StartStreamWith`）も同じように待ちます。狙う射出口の組の Stream の射出口のうち、撃つ前のクリップを持つ最初の 1 つのクリップを待ち、`_AnimFire` で連射を始めます。連射は、クリップと `postFireClip` が終わったあとも続きます。合図の前に `StopStream()` を呼ぶと、連射の開始は取り消されます（クリップは最後まで流れます）。ほかの撃つ前のクリップが流れている間の連射の開始は、単発と同じ決まりに従います。その射出口に撃つ前のクリップがあれば無視され、なければすぐに始まります。ほかの端末では、合図の時点で連射が始まって見えます。
 
-## Auto aim (`GunnerAutoAim`)
+rig はクリップの長さを実時間で待つので、Animator の速さは 1 のまま（Update Mode も Normal のまま）にしてください。`_AnimFire` の Animation Event は、クリップの終わりより前に置いてください。イベントのないクリップは、2 回流れることがあり、撃ちません。
 
-`GunnerAutoAim` makes a rig aim at and shoot players whose feet are inside a box.
+- **Sync Animator** は、`fireAnimator` の Animator Controller の中で、名前が `Gunner_` で始まるレイヤーと、`GunnerPre` で始まるパラメーターをすべて作り直します。クリップを持つ射出口ごとに bool の `GunnerPre<n>` を 1 つ、撃つ前のクリップごとにレイヤーを 1 つ作ります。各レイヤーには、そのクリップが動かすオブジェクトの Avatar Mask を付け、コントローラーの中に保存します。ほかのレイヤーとパラメーターには触れません。`Gunner_` のレイヤーは、最初の 1 つがあった位置に戻ります。自分で作ったレイヤーの中での位置を保つには、`Gunner_` のレイヤーをまとめて置いてください。作られたレイヤーを編集しても、次に押したときに失われます。調整はクリップのほうで行ってください。
+- 射出口を足したとき、外したとき、並べ替えたとき、またはクリップを変えたときは、もう一度押してください。押すまで、rig の点検が警告を出します。
+- 同じ体の部位を動かす射出口には、同じ `preFireClip` を入れてください。それらは 1 つのレイヤーを共有します。クリップが違うと、上にあるレイヤーが優先されます。
+- Override Controller には対応していません。
+- rig は `fireAnimator` と同じ GameObject に置いてください。Animation Event が届くのは、その GameObject だけです。ほかの場所に置くと `_AnimFire` が届かず、クリップは撃たずに流れます（2 回流れることもあります）。
+- 各射出口は、`preFireClip` をほかの射出口と共有しているときも、自分の `postFireClip` を流します。
 
-Setup:
+## 自動照準（`GunnerAutoAim`）
 
-1. Make an empty GameObject (for example `SenseZone`, a child of the rig is fine). Do not use the rig's own GameObject.
-2. Add a `BoxCollider` and `GunnerAutoAim`. Disable the BoxCollider: a newly added one is enabled and not a trigger, so it stops players like a wall. Only its Center and Size are read, so disabling it is fine.
-3. **Place the box so it contains the players' feet, and extend its bottom below the floor.** Only each player's feet (`GetPosition()`) are checked; a box that floats above the floor, or whose bottom is exactly at floor level, can count a standing player as outside.
-4. Set `rig`. Leave `zone` empty to use the BoxCollider on the same GameObject.
-5. **Use a rig that only `GunnerAutoAim` drives.** If something else (a hand-held controller, another script) takes ownership of the rig, `GunnerAutoAim` on that device starts aiming and shooting automatically.
+`GunnerAutoAim` は、足が箱の中にあるプレイヤーを、rig に狙わせて撃たせます。
 
-| Field | Default | Meaning |
+設定の手順:
+
+1. 空の GameObject を作ります（たとえば `SenseZone`）。rig の子でも構いませんが、rig 自身の GameObject は使わないでください。
+2. `BoxCollider` と `GunnerAutoAim` を追加します。BoxCollider は無効にしてください。追加したばかりの BoxCollider は有効で、トリガーでもないので、壁のようにプレイヤーを止めてしまいます。読むのは Center と Size だけなので、無効にしても構いません。
+3. **箱は、プレイヤーの足が入る位置に置き、底を床より下まで伸ばしてください。** 確かめるのは、各プレイヤーの足の位置（`GetPosition()`）だけです。箱が床から浮いていたり、底がちょうど床の高さにあったりすると、立っているプレイヤーを外にいると判定することがあります。
+4. `rig` を設定します。`zone` を空のままにすると、同じ GameObject の BoxCollider を使います。
+5. **`GunnerAutoAim` だけが動かす rig を使ってください。** ほかのもの（手に持つコントローラーや別のスクリプト）が rig のオーナー権を取ると、その端末の `GunnerAutoAim` が自動で狙って撃ち始めます。
+
+| 欄 | 既定値 | 意味 |
 |---|---|---|
-| `rig` | empty | The `GunnerController` to drive. |
-| `zone` | empty = the BoxCollider on this GameObject | The box. |
-| `interval` | 0.2 | Seconds between target and aim updates. |
-| `fireInterval` | 3 | Seconds between shots, counted from one `_FireWith` to the next. It starts aiming one or two ticks (`interval` each) before a shot is due. With a pre-fire clip longer than this, the next shot waits for the clip to end. |
-| `aimHeight` | 0.7 | Aim height as a share of the target's eye height. |
-| `emitterSwitches` | empty | One mark GameObject per emitter, in emitter order. An emitter whose mark is inactive is not used; an empty slot or a missing entry is always used. With no usable emitter, it does not shoot. |
+| `rig` | 空 | 動かす `GunnerController`。 |
+| `zone` | 空 = この GameObject の BoxCollider | 箱。 |
+| `interval` | 0.2 | 的と狙いを更新する間隔（秒）。 |
+| `fireInterval` | 3 | 撃つ間隔（秒）。ある `_FireWith` から次の `_FireWith` までを数えます。撃つ時刻の `interval` 1〜2 回分前から狙い始めます。撃つ前のクリップがこれより長いと、次の弾はクリップが終わるまで待ちます。 |
+| `aimHeight` | 0.7 | 狙う高さ。的の目の高さに対する割合です。 |
+| `emitterSwitches` | 空 | 射出口ごとの印の GameObject を、射出口の順に並べます。印が非アクティブの射出口は使いません。空の要素や、要素のない射出口は常に使います。使える射出口がなければ撃ちません。 |
 
-How it works:
+しくみ:
 
-- Only the rig's owner aims and shoots (`_FireWith` takes ownership of the rig, so letting every device shoot would make them fight over it). From one or two ticks before a shot is due, it picks, among all players whose feet are inside the box, the one nearest to the zone centre, then the usable emitter (see `emitterSwitches`) nearest to that player's aim point (walls and range are not checked), and calls `_SetAimEmitters(1 << emitter)` and `_SetAimTarget(point)`, then, once `fireInterval` has passed, `_FireWith(emitter, firePayloads[emitter])`. At any other time, and with nobody inside, it calls `ResetAim()` and `_SetAimEmitters(-1)` once, so the emitters return to rest. Until the pre-fire clip ends (also after the shot), it keeps the aim.
-- When this device becomes the rig's owner, it waits `fireInterval` before its first shot, and carries on. A device that is not the owner never shoots or takes the rig; when it stops being the owner it only resets its own local aim (`ResetAim()`, `_SetAimEmitters(-1)`, which neither take the rig nor sync), so the new owner's synced aim shows.
-- Teleported, respawned and seated players count by where their feet are now.
-- The rig's owner (the local player on the owner's device) can be chosen as a target and hit too.
-- To switch emitters with a switch, put empty GameObjects in `emitterSwitches` and let the switch turn them on and off (for example LuraSwitch2's ModeSwitch with the marks in its `targets`). Use one switch per group of emitters (mouth, spinnerets) and keep one `GunnerAutoAim` per rig. Put the marks where the parent stays active: under a UI panel, for example, closing the panel would turn those emitters off and the auto-aim would stop shooting.
-- The aim is synced only while the rig syncs it (bone follow on with linked bones, or a stream started on this device). With bone follow off, other devices see the emitters stay at rest; the shots still fly to the recorded points.
+- 狙って撃つのは、rig のオーナーだけです（`_FireWith` は rig のオーナー権を取るので、すべての端末に撃たせると、オーナー権を奪い合ってしまいます）。撃つ時刻の `interval` 1〜2 回分前から、足が箱の中にあるプレイヤーのうち箱の中心に最も近い人を選び、次に、使える射出口（`emitterSwitches` を参照）のうちその人を狙う点に最も近いものを選びます（壁と射程は確かめません）。そして `_SetAimEmitters(1 << emitter)` と `_SetAimTarget(point)` を呼び、`fireInterval` が過ぎたら `_FireWith(emitter, firePayloads[emitter])` を呼びます。それ以外のときと、箱の中に誰もいないときは、`ResetAim()` と `_SetAimEmitters(-1)` を 1 回呼び、射出口を初期の向きに戻します。撃つ前のクリップが終わるまでは（撃ったあとも）、狙いを保ちます。
+- この端末が rig のオーナーになると、`fireInterval` だけ待ってから最初の弾を撃ち、その後も撃ち続けます。オーナーでない端末は、撃つことも rig を取ることもしません。オーナーでなくなったときは、`ResetAim()` と `_SetAimEmitters(-1)` で自分の端末の狙いだけを戻します。どちらも rig を取らず、同期もしません。これで、新しいオーナーの同期した狙いが見えるようになります。
+- テレポートしたプレイヤー、リスポーンしたプレイヤー、座っているプレイヤーは、今の足の位置で数えます。
+- rig のオーナー（オーナーの端末のローカルプレイヤー）も、的に選ばれることがあり、弾も当たります。
+- スイッチで射出口を切り替えるには、`emitterSwitches` に空の GameObject を入れ、スイッチでそれらをオン・オフします（たとえば、LuraSwitch2 の ModeSwitch の `targets` に印を入れます）。射出口のまとまり（口、糸いぼ）ごとにスイッチを 1 つ使い、`GunnerAutoAim` は rig ごとに 1 つにしてください。印は、親がアクティブのままの場所に置いてください。たとえば UI のパネルの下に置くと、パネルを閉じたときにそれらの射出口がオフになり、自動照準が撃たなくなります。
+- 狙いが同期するのは、rig が狙いを同期している間だけです（連動するボーンがあってボーンの追従がオンのとき、またはこの端末で連射を始めたとき）。ボーンの追従がオフのときは、ほかの端末からは射出口が初期の向きのまま見えますが、弾は記録された点へ飛びます。
 
-## Quick start
+## はじめての使い方
 
-1. Make an empty GameObject and add `GunnerController`. It cannot share a GameObject with VRC Object Sync; use a child.
-2. For each emitter, make a child GameObject of the rig and add `GunnerEmitter`. In its inspector, press **Fix** on each check: this puts the emitter in row 1 of its Target Rotation Transform, adds `Shot` particles under it, and adds it to the rig's **Emitters** list. Turn it so +Z points where you want to shoot.
-3. For fire and impact sounds and impact particles, set the AudioSources and impact particles on each `GunnerEmitter`. For anything else, add your own `GunnerHitReceiver`.
-4. Call `TriggerDown()` / `TriggerUp()` from your own script.
-5. Open **Tools > Gunner > Check Window** and fix anything it lists.
+1. 空の GameObject を作り、`GunnerController` を追加します。VRC Object Sync と同じ GameObject には置けないので、子を使ってください。
+2. 射出口ごとに rig の子の GameObject を作り、`GunnerEmitter` を追加します。インスペクターで、各点検の **Fix** を押します。これで、射出口が自分の Target Rotation Transform の 1 行目に入り、その下に `Shot` のパーティクルが追加され、rig の **Emitters** の一覧に加わります。撃ちたい向きに +Z が向くように回してください。
+3. 発射音・着弾音と着弾のパーティクルを使うには、各 `GunnerEmitter` に AudioSource と着弾のパーティクルを設定します。それ以外のことには、`GunnerHitReceiver` を継承した自作の受け手を追加します。
+4. 自分のスクリプトから `TriggerDown()` / `TriggerUp()` を呼びます。
+5. **Tools > Gunner > Check Window** を開き、一覧に出たものを直します。
 
-A sample prefab (`Prefab/GunnerController.prefab`, `Prefab/GunnerHandController.prefab`) and scene (`Scene/Gunner.unity`) are included.
+サンプルのプレハブ（`Prefab/GunnerController.prefab`、`Prefab/GunnerHandController.prefab`）とシーン（`Scene/Gunner.unity`）が入っています。
 
-## Editor tools
+## エディターの機能
 
-The lists in the inspectors (Emitters, Receivers, Moving objects, Target Rotation Transform) work like the Sources of a VRC Constraint: drag to reorder, + adds an empty row, - removes the selected row. They cannot be edited while several objects are selected.
+インスペクターの一覧（Emitters、Receivers、Moving objects、Target Rotation Transform）は、VRC Constraint の Sources と同じように使えます。ドラッグで並べ替え、+ で空の行を足し、- で選んだ行を外します。複数のオブジェクトを選んでいる間は編集できません。
 
-**Tools > Gunner > Check Window** lists problems in every UdonSharp component of the open scenes. Click a row to select the object; **Fix** repairs what it can. The same checks also show in each inspector.
+**Tools > Gunner > Check Window** は、開いているシーンのすべての UdonSharp コンポーネントの問題を一覧にします。行をクリックするとそのオブジェクトが選択され、**Fix** で直せるものを直します。同じ点検は、各インスペクターにも出ます。
 
-### Language
+### 言語
 
-The inspectors and the Check Window have a **Language** popup at the bottom: Follow the editor, Japanese, or English. The choice is saved in EditorPrefs.
+インスペクターと Check Window の下に **Language** のポップアップがあり、Follow the editor、日本語、English から選べます。選んだものは EditorPrefs に保存されます。
 
-## Extending from other packages
+## ほかのパッケージから拡張する
 
-Both are in `Mecaota.Gunner.EditorTools`. Call them from an `[InitializeOnLoad]` static constructor.
+次の 2 つは、どちらも `Mecaota.Gunner.EditorTools` 名前空間にあります。`[InitializeOnLoad]` の静的コンストラクターから呼んでください。
 
-- `GunnerChecks.Register(IGunnerCheckProvider)`: add checks for your components. They show in the inspectors and the Check Window.
-- `GunnerL10n.AddTable("Packages/<your.package>/Editor/strings.tsv")`: add your own text table (tab-separated columns `key`, `ja`, `en`; `<key>.tip` is the tooltip). Later tables override earlier keys.
+- `GunnerChecks.Register(IGunnerCheckProvider)`: 自分のコンポーネントの点検を足します。点検はインスペクターと Check Window に出ます。
+- `GunnerL10n.AddTable("Packages/<your.package>/Editor/strings.tsv")`: 自分の文言の表を足します。表はタブ区切りで、列は `key`、`ja`、`en` です。キーを `<key>.tip` にした行が、`<key>` のツールチップになります。後から足した表が、先の表の同じキーを上書きします。
 
-## Changes
+## 変更履歴
 
-See [CHANGELOG.md](CHANGELOG.md) for every version.
+すべての版の変更は [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
-## Changes in Unreleased
+## 未リリースの変更
 
-Breaking: `GunnerRig` is renamed `GunnerController`, and `GunnerStream` is merged into it. The emitter's `pivot`, `linkBones` and limits are now one Target Rotation Transform list; press **Fix** on each emitter in the Check Window to move the old values. The `GameObject > Gunner` menus are removed; add the components by hand (see Quick start). Emitters follow bones with a VRC Position Constraint (see "Bones").
+互換性のない変更です。`GunnerRig` を `GunnerController` に改名し、`GunnerStream` をそこへ統合しました。射出口の `pivot`、`linkBones` と可動域は、1 つの Target Rotation Transform の一覧になりました。古い値を移すには、Check Window で各射出口の **Fix** を押してください。`GameObject > Gunner` のメニューは削除しました。コンポーネントは手で追加してください（「はじめての使い方」を参照）。射出口は VRC Position Constraint でボーンに追従します（「ボーン」を参照）。
 
-## Changes in 0.15.0
+## 0.15.0 での変更
 
-Breaking: each emitter is now a `GunnerEmitter` component, and the rig's per-emitter arrays are gone. Emitters sit under `rig/muzzles` and follow bones with a VRC Parent Constraint. Old values are lost on update; note them first and see the migration steps in CHANGELOG.md.
+互換性のない変更です。射出口は 1 つずつ `GunnerEmitter` コンポーネントになり、rig の射出口ごとの配列はなくなりました。射出口は `rig/muzzles` の下に置き、VRC Parent Constraint でボーンに追従します。古い値は、更新すると失われます。先に控えておき、CHANGELOG.md の移行手順を参照してください。
 
 ```
-Spider                (has the Animator)
-├─ Armature            (the bone is here)
+Spider                (Animator を持つ)
+├─ Armature            (ボーンはここにある)
 └─ GunnerRig
    └─ muzzles
-      └─ mouth      GunnerEmitter + VRC Parent Constraint (source: the bone)
-         └─ Pivot   the pivot: the aim turns this
+      └─ mouth      GunnerEmitter + VRC Parent Constraint (source: ボーン)
+         └─ Pivot   pivot。狙いはこれを回す
 ```
 
-## Changes in 0.13.0
+## 0.13.0 での変更
 
-Breaking: `fireMode` is replaced by the per-emitter `fireModes`. A rig that had `fireMode` set to Stream must set Stream on each emitter card again (see CHANGELOG.md). `Fire()` and `_FireWith(-1, payload)` no longer shoot from Stream emitters. The hand-held ball now aims where it points; stick aiming, `GunnerStickAim` and `_SetAimAngles` are removed.
+互換性のない変更です。`fireMode` を、射出口ごとの `fireModes` に置き換えました。`fireMode` を Stream にしていた rig は、射出口のカードごとに Stream を設定し直してください（CHANGELOG.md を参照）。`Fire()` と `_FireWith(-1, payload)` は、Stream の射出口からは撃たなくなりました。手に持つ球は、向けた先を狙うようになりました。スティックでの照準、`GunnerStickAim`、`_SetAimAngles` は削除しました。
 
-## Changes in 0.12.0
+## 0.12.0 での変更
 
-Breaking: `hitPlayers`, `excludeOwner`, `aimMaxAngle` and `streamCollide` are removed. Shots always hit players, including the rig's owner. Set the aim limit and stream collision per emitter on its card (see CHANGELOG.md). Each card also takes a fire clip and an impact clip.
+互換性のない変更です。`hitPlayers`、`excludeOwner`、`aimMaxAngle`、`streamCollide` を削除しました。弾は、rig のオーナーも含めて、プレイヤーには必ず当たります。照準の上限と連射の当たり判定は、射出口ごとにカードで設定します（CHANGELOG.md を参照）。各カードには、発射音と着弾音のクリップも入れられます。
 
-## Changes in 0.11.0
+## 0.11.0 での変更
 
-Breaking: most rig fields moved to the emitter cards, and old values are lost on update. Note them before updating and set them again (see the migration steps in CHANGELOG.md).
+互換性のない変更です。rig の欄の大半を射出口のカードへ移しました。古い値は、更新すると失われます。更新の前に控えておき、設定し直してください（CHANGELOG.md の移行手順を参照）。
 
-- Sounds: each card takes one fire and one impact AudioSource; the clip, volume and range are set on the AudioSource.
-- Shot speed, range, shot radius, the stream fields and the bone link values are set per emitter. Shots hit the layers in each emitter particle system's **Collision > Collides With** (`hitMask` is removed). An emitter without a particle system no longer hits objects. Shot particles made by the setup tools, and those in the sample scene, leave out layers 2 (Ignore Raycast) and 13 (the hand ball); the prefab's leave out only layer 2.
-- The emitter cards and linked bones are drawn in frames; emitters are removed with **Remove** on their card.
-- JSON export and import of number fields is removed, including `GunnerValueSchemas.Register`.
+- 音: 各カードに、発射音と着弾音の AudioSource を 1 つずつ入れます。クリップ、音量、届く範囲は AudioSource で設定します。
+- 弾の速さ、射程、弾の半径、連射の欄、ボーンの連動の値は、射出口ごとに設定します。弾は、各射出口のパーティクルシステムの **Collision > Collides With** にあるレイヤーに当たります（`hitMask` は削除しました）。パーティクルシステムのない射出口は、オブジェクトに当たらなくなりました。セットアップ用のツールが作る弾のパーティクルと、サンプルのシーンのものは、レイヤー 2（Ignore Raycast）と 13（手に持つ球）を除いています。プレハブのものは、レイヤー 2 だけを除いています。
+- 射出口のカードと連動するボーンは、枠で囲んで描きます。射出口は、カードの **Remove** で外します。
+- 数値の欄の JSON の書き出しと読み込みは、`GunnerValueSchemas.Register` も含めて削除しました。
 
-## Changes in 0.10.0
+## 0.10.0 での変更
 
-Breaking: the fire and impact sounds, their volumes and the impact particles are now set per emitter (`fireClips`, `impactClips`, `fireVolumes`, `impactVolumes`, `impactParticles`, `impactBursts`). Values set in 0.9.0 are lost on update; set them again on each emitter's card (see CHANGELOG.md).
+互換性のない変更です。発射音と着弾音、その音量、着弾のパーティクルを、射出口ごとに設定するようにしました（`fireClips`、`impactClips`、`fireVolumes`、`impactVolumes`、`impactParticles`、`impactBursts`）。0.9.0 で設定した値は、更新すると失われます。各射出口のカードで設定し直してください（CHANGELOG.md を参照）。
 
-## Changes in 0.8.0
+## 0.8.0 での変更
 
-Removals and clean-up (see CHANGELOG.md for the full list). `GunnerSounds` is removed; use the rig's built-in sounds. The stream line width fields are removed; set each particle system's Trails > Width over Trail instead.
+削除と整理です（すべては CHANGELOG.md を参照）。`GunnerSounds` は削除しました。rig に内蔵された音を使ってください。連射の線の太さの欄は削除しました。代わりに、各パーティクルシステムの Trails > Width over Trail を設定してください。
 
-## Changes in 0.6.0
+## 0.6.0 での変更
 
-- `GunnerAutoAim`: aim at and shoot players whose feet are inside a box (see "Auto aim").
-- Built-in fire and impact sounds on `GunnerRig` (see "Built-in sounds and impact particles"). Empty clips = silent, the same as before. `GunnerSounds` is unchanged; clips on both play twice.
+- `GunnerAutoAim`: 足が箱の中にあるプレイヤーを狙って撃ちます（「自動照準」を参照）。
+- `GunnerRig` に発射音と着弾音を内蔵しました（「内蔵の音と着弾のパーティクル」を参照）。クリップが空なら、これまでと同じく鳴りません。`GunnerSounds` は変わりません。両方にクリップを入れると、2 回鳴ります。
 
-## Changes in 0.5.0
+## 0.5.0 での変更
 
-- `streamWidthScales`: per-emitter multiplier on the stream line width (empty = 1x, same as before).
-- `streamClearOnHit`: with "Stop at first hit", choose whether the first hit clears that emitter's flying particles and trails (default `true`, same as before; `false` keeps the running line unbroken).
+- `streamWidthScales`: 射出口ごとの、連射の線の太さの倍率（空 = 1 倍で、これまでと同じ）。
+- `streamClearOnHit`: 「Stop at first hit」のとき、最初の当たりでその射出口の飛んでいるパーティクルと軌跡を消すかを選びます（既定は `true` で、これまでと同じ。`false` にすると、続いている線が途切れません）。
 
-## Changes in 0.4.0
+## 0.4.0 での変更
 
-- Extra linked bones: `linkExtraBones` / `linkExtraEmitter` add parent bones to a link; the aim angle is split evenly so every bone turns by the same amount. `chainYawLimit` / `chainPitchUpLimit` / `chainPitchDownLimit` cap the whole chain.
-- Per-emitter aim limit: `aimMaxAngles`.
-- Emitter sets: `_SetAimEmitters(mask)` chooses which emitters aim, stream and volley; `GunnerHandController.useEmitters` sets it while the ball is held.
-- `_FireVolley(payload, mask, offsets)`: a volley with an emitter mask and per-emitter angle offsets.
-- `firePayload` in `_OnFire`.
-- `_SolveWithin`, `_SolveFrom`, `_SolveNearest` and `solveCasts`.
-- Smooth follow: `boneMaxSpeed` limits the follow turning speed.
-- JSON export and import of number fields.
+- 連動するボーンの追加: `linkExtraBones` / `linkExtraEmitter` で、連動に親のボーンを加えます。狙いの角度を均等に割り振るので、どのボーンも同じだけ回ります。`chainYawLimit` / `chainPitchUpLimit` / `chainPitchDownLimit` で、ボーンチェーン全体の上限を決めます。
+- 射出口ごとの照準の上限: `aimMaxAngles`。
+- 射出口の組: `_SetAimEmitters(mask)` で、狙い・連射・一斉射撃に使う射出口を選びます。`GunnerHandController.useEmitters` は、球を持っている間これを設定します。
+- `_FireVolley(payload, mask, offsets)`: 射出口のマスクと、射出口ごとの角度のずれを指定する一斉射撃。
+- `_OnFire` の `firePayload`。
+- `_SolveWithin`、`_SolveFrom`、`_SolveNearest` と `solveCasts`。
+- なめらかな追従: `boneMaxSpeed` で、追従して回る速さに上限を付けます。
+- 数値の欄の JSON の書き出しと読み込み。
 
-License: MIT (see `LICENSE`).
+## ライセンス
+
+MIT（`LICENSE` を参照）。

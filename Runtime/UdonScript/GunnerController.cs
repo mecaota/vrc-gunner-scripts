@@ -84,6 +84,7 @@ namespace Mecaota.Gunner
         // 当たるレイヤーは射出口のパーティクルの Collision > Collides With(Collision を切っていても読む)。プレイヤーには常に当たる(持ち主も)
         public float playerRadius = 0.12f;        // 体の半径。的の目の高さに対する割合
         public bool recheckOnImpact = true;       // ぶつかった瞬間に、撃たれた本人の端末で体に触れているかを確かめ直す
+        public float recheckSlack = 0.1f;         // 確かめ直しで体の半径に足す余裕(メートル)。動いていないのに手足をかすめた弾が外れないように(仮の値)
         public bool boneFollow;                   // 初期値。BoneFollowOn / Off で変えると同期する
         public Animator fireAnimator;             // 任意: 撃つ前のアニメ。空 = すぐ撃つ。中身はエディターの「Animator にそろえる」で作る
 
@@ -195,6 +196,7 @@ namespace Mecaota.Gunner
         private int[] kWriter;
         private float[] arriveAt;       // 0 未満 = 待ちなし
         private bool[] arrived;
+        private bool[] slotDropped;     // 着弾時の再判定で外れた枠(受け手に _OnHit を送っていない)
         private bool[] slotReplay;
         private bool[] flightOn;        // 射出口ごと: 飛んでいる単発の弾。その間は連射が粒子を使わない
         private float[] flightStart;
@@ -321,6 +323,7 @@ namespace Mecaota.Gunner
             kWriter = new int[slots];
             arriveAt = new float[slots];
             arrived = new bool[slots];
+            slotDropped = new bool[slots];
             slotReplay = new bool[slots];
             for (int s = 0; s < slots; s++) arriveAt[s] = -1f;
             hitStart = new Vector3[slots];
@@ -1210,6 +1213,7 @@ namespace Mecaota.Gunner
             // 求める前に点が分かるのはワールドの記録だけ。分からない時は hitResolved で受け手に知らせる。
             kWorld[s] = MetaKind(hMeta[s]) == KindWorld ? hLocal[s] : Vector3.zero;
             arrived[s] = false;
+            slotDropped[s] = false;
             arriveAt[s] = -1f;
             slotReplay[s] = false;
         }
@@ -1227,11 +1231,12 @@ namespace Mecaota.Gunner
         private void DropSlot(int s)
         {
             if (slotSeq[s] == 0) return;
-            bool wasArrived = arrived[s];
+            bool wasArrived = arrived[s] && !slotDropped[s];
             if (wasArrived) LoadHit(s);
             slotSeq[s] = 0;
             arriveAt[s] = -1f;
             arrived[s] = false;
+            slotDropped[s] = false;
             for (int i = 0; i < emitterCount; i++) if (flightOn[i] && flightSlot[i] == s) StopFlight(i);
             if (wasArrived) NotifyGone();
         }
@@ -1439,8 +1444,7 @@ namespace Mecaota.Gunner
                 VRCPlayerApi player = players[p];
                 if (!Utilities.IsValid(player) || !player.isLocal) continue;
                 Vector3 onBody = ClosestOnSegment(pFeet[p], pHead[p], point);
-                float shotRadius = ValidEmitter(e) ? Value(castRadii, e, 0.05f) : 0.05f;
-                float radius = pRadius[p] + shotRadius;
+                float radius = pRadius[p] + Value(castRadii, e, 0.05f) + recheckSlack;
                 return (point - onBody).sqrMagnitude <= radius * radius;
             }
             return true;
@@ -1494,6 +1498,7 @@ namespace Mecaota.Gunner
         {
             int e = MetaEmitter(kMeta[s]);
             arrived[s] = false;
+            slotDropped[s] = false;
             slotReplay[s] = false;
             bool valid = ValidEmitter(e);
             bool resolved = valid && Resolve(kMeta[s], kLocal[s]);
@@ -1796,7 +1801,8 @@ namespace Mecaota.Gunner
                 bool drop = recheckOnImpact && !hitStream && !hitReplay && ValidEmitter(hitEmitter)
                     && hitKind == KindPlayer && Utilities.IsValid(local) && hitIndex == local.playerId
                     && !LocalBodyHas(launchWorld[s], hitEmitter);
-                if (!drop) NotifyHit();
+                if (drop) slotDropped[s] = true;
+                else NotifyHit();
                 slotReplay[s] = false;
             }
 
@@ -1806,7 +1812,7 @@ namespace Mecaota.Gunner
             for (int s = 0; s < slots; s++)
             {
                 int em = MetaEmitter(kMeta[s]);
-                bool live = slotSeq[s] != 0 && arrived[s] && ValidEmitter(em) && Resolve(kMeta[s], kLocal[s]);
+                bool live = slotSeq[s] != 0 && arrived[s] && !slotDropped[s] && ValidEmitter(em) && Resolve(kMeta[s], kLocal[s]);
                 hitLive[s] = live;
                 if (!live) continue;
                 hitStart[s] = emitters[em].position;

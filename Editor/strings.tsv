@@ -89,6 +89,8 @@ GunnerController.playerRadius	体の太さ	Body radius
 GunnerController.playerRadius.tip	目の高さに対する割合	Share of the eye height
 GunnerController.recheckOnImpact	ぶつかった瞬間に確かめる	Recheck on impact
 GunnerController.recheckOnImpact.tip	撃たれた本人の端末で、弾が体にぶつかる位置まで来た瞬間に、まだ体に触れているかを確かめ直す。外れていれば本人の端末では当たりにしない	On the hit player's own device, check again when the shot reaches the body; if the body has moved away, the hit does not count there
+GunnerController.recheckSlack	確かめ直しの余裕(m)	Recheck slack (m)
+GunnerController.recheckSlack.tip	ぶつかった瞬間の確かめ直しで体の半径に足す余裕(メートル)。動いていないのに手足をかすめた弾が外れ扱いにならないようにする	Margin added to the body radius for the impact recheck (metres), so a shot that grazed an arm or leg is not dropped when the player did not move
 GunnerEmitter.streamRate	連射の量(個/秒)	Stream rate (/s)
 GunnerEmitter.streamRate.tip	1秒あたりのパーティクルの数	Particles per second
 GunnerEmitter.streamHitInterval	当たりの間隔(秒)	Hit interval (s)

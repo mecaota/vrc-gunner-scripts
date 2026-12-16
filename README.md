@@ -201,13 +201,22 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 
 互換性のない変更です（すべては CHANGELOG.md を参照）。
 
-- 連射は、いつも当たり続けるようにしました。`GunnerEmitter.streamHitMode` と、`GunnerController.HitOnce`・`HitKeep` を削除しました。「1回で止める」にしていた射出口も、パーティクルが何かに触れている間、`streamHitInterval` ごとに当たりを記録します。削除した定数を使っているスクリプトは直してください。
+- 連射は、いつも当たり続けるようにしました。`GunnerEmitter.streamHitMode` と、`GunnerController.HitOnce`・`HitKeep` を削除しました。「1回で止める」にしていた射出口も、パーティクルが何かに触れている間、`streamHitInterval` ごとに当たりを記録します。最初の当たりで、飛んでいるパーティクルが消えることもなくなりました。削除した定数を使っているスクリプトは直してください。
+- 射出口のパーティクルシステムで Collision モジュールを入れていると、パーティクルが壁で止まるようになりました。**Collides With** のレイヤーによっては、撃つ人の体でも止まります。
 - 手に持つ球で「当たるとき」を「離してから」にしていると、離したあとも `streamHitInterval` ごとに当たるようになりました。
 - `preFireClip` のある射出口の連射は、単発と同じく撃つ前のクリップを待ち、`_AnimFire` の合図で始まるようにしました。
 
 ## 0.18.0 での変更
 
 互換性のない変更です。`GunnerRig` を `GunnerController` に改名し、`GunnerStream` をそこへ統合しました。射出口の `pivot`、`linkBones` と可動域は、1 つの Target Rotation Transform の一覧になりました。古い値を移すには、Check Window で各射出口の **Fix** を押してください。`GameObject > Gunner` のメニューは削除しました。コンポーネントは手で追加してください（「はじめての使い方」を参照）。射出口は VRC Position Constraint でボーンに追従します（「ボーン」を参照）。
+
+## 0.17.0 での変更
+
+互換性のない変更です（すべては CHANGELOG.md を参照）。
+
+- `GunnerEmitter.streamCollide` が `bool` になりました。int で書いているスクリプトは、`true` か `false` に直してください。
+- 同じ先端のボーンを持つ射出口でも、`linkBones` とボーンの設定が射出口ごとに効くようになりました。これまで隠れていた値が効くので、動きが変わることがあります。
+- 撃つ前のクリップは、撃ったあとも最後まで流れ、流れている間は `_FireWith` を受け付けません。既存の Animator Controller は、rig の「Animator にそろえる」を押し直してください。
 
 ## 0.16.0 での変更
 
@@ -216,6 +225,7 @@ rig はクリップの長さを実時間で待つので、Animator の速さは 
 - `GunnerEmitter.streamJoin` を削除しました。連射がつながるのは、射出口のパーティクルの Trails がオンで、**Mode** が Ribbon のときだけです。
 - `GunnerAutoAim` の `recheckInterval` を削除しました。足元だけを調べるようになったので、箱が足元を含み、底が床より下まであるかを確かめてください。
 - `GunnerAutoAim` の `emitterMask` を `emitterSwitches` に置き換えました。この欄の値は、更新すると失われます。
+- `fireAnimator` を入れていても、`preFireClip` が空の射出口は `_AnimFire` を待たずにすぐ撃つようになりました。撃つ前のレイヤーを手で作っていた場合は、射出口にクリップを入れて「Animator にそろえる」を押してください。生成したら、同じパラメーターを使う手作りのレイヤーは消してください。残すと二重に動きます。
 
 ## 0.15.0 での変更
 

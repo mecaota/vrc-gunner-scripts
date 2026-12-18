@@ -84,7 +84,7 @@ namespace Mecaota.Gunner
         // 当たるレイヤーは射出口のパーティクルの Collision > Collides With(Collision を切っていても読む)。プレイヤーには常に当たる(持ち主も)
         public float playerRadius = 0.12f;        // 体の半径。的の目の高さに対する割合
         public bool recheckOnImpact = true;       // ぶつかった瞬間に、撃たれた本人の端末で体に触れているかを確かめ直す
-        public float recheckSlack = 0.1f;         // 確かめ直しで体の半径に足す余裕(メートル)。動いていないのに手足をかすめた弾が外れないように(仮の値)
+        public float recheckSlack = 0.1f;         // 確かめ直しで体の半径に足す余裕(メートル)。手足をかすめた弾が外れないように(0.1 は測って決めた値ではない。動いていないのに外れるなら増やし、避けたのに当たるなら減らす)
         public bool boneFollow;                   // 初期値。BoneFollowOn / Off で変えると同期する
         public Animator fireAnimator;             // 任意: 撃つ前のアニメ。空 = すぐ撃つ。中身はエディターの「Animator にそろえる」で作る
 

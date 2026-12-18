@@ -24,6 +24,8 @@ namespace Mecaota.Gunner.EditorTools
                 ListField("receivers");
                 ListField("movers");
                 Field("playerRadius");
+                Field("recheckOnImpact");
+                Field("recheckSlack");
                 Field("maxHits");
             }
 

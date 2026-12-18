@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-12
+
+### Changed / 変更
+
+- Single shots that hit a player are now checked again on that player's own device when the shot reaches the body (`recheckOnImpact`, on by default; turn it off on a rig to keep the old behavior decided only when fired). If the body has moved away between the shot reaching that device and reaching the body, the hit is dropped on that device: receivers get neither `_OnHit` nor `_OnHitGone`, the slot is not `hitLive`, and no impact sound or impact particles play. `recheckSlack` (default 0.1 m) adds margin to the body radius so a shot that grazed an arm or leg is not dropped when the player did not move. Movement during the network delay before the shot reaches that device cannot be checked, so a player who dodged, teleported or respawned during that delay is still hit, and short-range or fast shots are rarely dropped. Other devices still show the hit; shots decided as misses when fired still never hit; streams are not rechecked.
+- プレイヤーに当たった単発の弾は、ぶつかる位置まで来た瞬間に、撃たれた本人の端末でもう一度体に触れているかを確かめるようになりました(`recheckOnImpact`、既定でオン。これまでどおり撃った瞬間だけで決めるには rig でオフにしてください)。確かめられるのは、本人の端末が弾を受け取ってから、弾が体にぶつかる位置まで来るまでの間の動きだけです。その間に体が外れていれば、本人の端末では当たりになりません。受け手の `_OnHit` も `_OnHitGone` も呼ばれず、`hitLive` も偽のままで、着弾音や着弾パーティクルも出ません。`recheckSlack`(既定 0.1 m)は、確かめ直すときに体の半径に足す余裕です。動いていないのに、手足をかすめた弾が外れになるのを防ぎます。本人の端末が弾を受け取るまでの通信の遅れの間の動きは確かめられません。その間に避けた、テレポートした、リスポーンした場合は、これまでどおり当たります。近距離の弾や速い弾は、ほとんど外れになりません。ほかの端末ではこれまでどおり当たりになり、撃った瞬間に外れと決まった弾もこれまでどおり当たりません。連射は確かめ直しません。
+
 ## [0.19.1] - 2026-11-25
 
 ### Fixed / 修正

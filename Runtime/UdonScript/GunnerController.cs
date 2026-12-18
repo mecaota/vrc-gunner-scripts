@@ -83,6 +83,8 @@ namespace Mecaota.Gunner
         public int maxHits = 16;                  // この端末が使う記録の数(1..SyncSlots)。Android では下げる。同期は16のまま
         // 当たるレイヤーは射出口のパーティクルの Collision > Collides With(Collision を切っていても読む)。プレイヤーには常に当たる(持ち主も)
         public float playerRadius = 0.12f;        // 体の半径。的の目の高さに対する割合
+        public bool recheckOnImpact = true;       // ぶつかった瞬間に、撃たれた本人の端末で体に触れているかを確かめ直す
+        public float recheckSlack = 0.1f;         // 確かめ直しで体の半径に足す余裕(メートル)。手足をかすめた弾が外れないように(0.1 は測って決めた値ではない。動いていないのに外れるなら増やし、避けたのに当たるなら減らす)
         public bool boneFollow;                   // 初期値。BoneFollowOn / Off で変えると同期する
         public Animator fireAnimator;             // 任意: 撃つ前のアニメ。空 = すぐ撃つ。中身はエディターの「Animator にそろえる」で作る
 
@@ -190,9 +192,11 @@ namespace Mecaota.Gunner
         private int[] kPayload;
         private Vector3[] kLocal;
         private Vector3[] kWorld;       // その記録で最後に見たワールドの点
+        private Vector3[] launchWorld;  // 単発を撃ち出した時に見たワールドの点(着弾時の再判定に使う)
         private int[] kWriter;
         private float[] arriveAt;       // 0 未満 = 待ちなし
         private bool[] arrived;
+        private bool[] slotDropped;     // 着弾時の再判定で外れた枠(受け手に _OnHit を送っていない)
         private bool[] slotReplay;
         private bool[] flightOn;        // 射出口ごと: 飛んでいる単発の弾。その間は連射が粒子を使わない
         private float[] flightStart;
@@ -315,9 +319,11 @@ namespace Mecaota.Gunner
             kPayload = new int[slots];
             kLocal = new Vector3[slots];
             kWorld = new Vector3[slots];
+            launchWorld = new Vector3[slots];
             kWriter = new int[slots];
             arriveAt = new float[slots];
             arrived = new bool[slots];
+            slotDropped = new bool[slots];
             slotReplay = new bool[slots];
             for (int s = 0; s < slots; s++) arriveAt[s] = -1f;
             hitStart = new Vector3[slots];
@@ -1207,6 +1213,7 @@ namespace Mecaota.Gunner
             // 求める前に点が分かるのはワールドの記録だけ。分からない時は hitResolved で受け手に知らせる。
             kWorld[s] = MetaKind(hMeta[s]) == KindWorld ? hLocal[s] : Vector3.zero;
             arrived[s] = false;
+            slotDropped[s] = false;
             arriveAt[s] = -1f;
             slotReplay[s] = false;
         }
@@ -1224,11 +1231,12 @@ namespace Mecaota.Gunner
         private void DropSlot(int s)
         {
             if (slotSeq[s] == 0) return;
-            bool wasArrived = arrived[s];
+            bool wasArrived = arrived[s] && !slotDropped[s];
             if (wasArrived) LoadHit(s);
             slotSeq[s] = 0;
             arriveAt[s] = -1f;
             arrived[s] = false;
+            slotDropped[s] = false;
             for (int i = 0; i < emitterCount; i++) if (flightOn[i] && flightSlot[i] == s) StopFlight(i);
             if (wasArrived) NotifyGone();
         }
@@ -1426,6 +1434,22 @@ namespace Mecaota.Gunner
             return true;
         }
 
+        // 着弾の瞬間に、撃たれた本人の体のカプセルに point がまだ触れているか(見つからなければ外れ扱いにしない)。
+        private bool LocalBodyHas(Vector3 point, int e)
+        {
+            ReadPlayers();
+            for (int p = 0; p < pCount; p++)
+            {
+                if (pRadius[p] < 0f) continue;
+                VRCPlayerApi player = players[p];
+                if (!Utilities.IsValid(player) || !player.isLocal) continue;
+                Vector3 onBody = ClosestOnSegment(pFeet[p], pHead[p], point);
+                float radius = pRadius[p] + Value(castRadii, e, 0.05f) + recheckSlack;
+                return (point - onBody).sqrMagnitude <= radius * radius;
+            }
+            return true;
+        }
+
         // 弾に沿った距離(0..reach)のうち、線分 a-b に一番近づく所。
         private float SegmentApproach(Vector3 origin, Vector3 dir, float reach, Vector3 a, Vector3 b)
         {
@@ -1474,7 +1498,9 @@ namespace Mecaota.Gunner
         {
             int e = MetaEmitter(kMeta[s]);
             arrived[s] = false;
+            slotDropped[s] = false;
             slotReplay[s] = false;
+            launchWorld[s] = kWorld[s];
             bool valid = ValidEmitter(e);
             bool resolved = valid && Resolve(kMeta[s], kLocal[s]);
             Vector3 point = wish;
@@ -1488,6 +1514,7 @@ namespace Mecaota.Gunner
                 return;
             }
             kWorld[s] = point;
+            launchWorld[s] = point;
             Vector3 to = point - emitters[e].position;
             float dist = to.magnitude;
             arriveAt[s] = Time.time + dist / _Speed(e);
@@ -1771,7 +1798,12 @@ namespace Mecaota.Gunner
                 arrived[s] = true;
                 arriveAt[s] = -1f;
                 LoadHit(s);
-                NotifyHit();
+                VRCPlayerApi local = Networking.LocalPlayer;
+                bool drop = recheckOnImpact && !hitStream && !hitReplay && ValidEmitter(hitEmitter)
+                    && hitKind == KindPlayer && Utilities.IsValid(local) && hitIndex == local.playerId
+                    && !LocalBodyHas(launchWorld[s], hitEmitter);
+                if (drop) slotDropped[s] = true;
+                else NotifyHit();
                 slotReplay[s] = false;
             }
 
@@ -1781,7 +1813,7 @@ namespace Mecaota.Gunner
             for (int s = 0; s < slots; s++)
             {
                 int em = MetaEmitter(kMeta[s]);
-                bool live = slotSeq[s] != 0 && arrived[s] && ValidEmitter(em) && Resolve(kMeta[s], kLocal[s]);
+                bool live = slotSeq[s] != 0 && arrived[s] && !slotDropped[s] && ValidEmitter(em) && Resolve(kMeta[s], kLocal[s]);
                 hitLive[s] = live;
                 if (!live) continue;
                 hitStart[s] = emitters[em].position;

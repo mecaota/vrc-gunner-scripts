@@ -1,6 +1,5 @@
-// GunnerRig 0.4.0 の射出口の選び方・射出口ごとの角度・狙う組・暴れ止めを、Unity なしの純計算で確かめる。
-// 式は GunnerController.cs の _SolveWithin / _SolveFrom / _SolveNearest / Wish / AimLimit / _SetAimEmitters / StepLinks の
-// 暴れ止め / SteadyUp をそのまま写したもの(Vector3.Angle は Unity と同じ式)。
+// 射出口選択ロジック・射出口ごとの照準角度制限 (turnLimits[0])・照準対象マスク (_SetAimEmitters)・極付近のジンバル抑制を Unity 非依存で検証する。
+// 照準制約とジンバル抑制・一斉射判定は GunnerController.cs の Wish / AimLimit / _SetAimEmitters / _FireVolley / StepLinks / SteadyUp に準拠する。
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -21,11 +20,11 @@ namespace Mecaota.Gunner.Tests.Models
             return (float)Math.Acos(d) / Deg;
         }
 
-        // rig の写し(必要な所だけ)
+        // テスト用の簡易 GunnerController 選択モデル
         class Rig
         {
             public Vector3[] pos;
-            public Vector3[] rest;      // 休みの向き(ワールド、長さ1)
+            public Vector3[] rest;      // 初期向き (ワールド空間の単位ベクトル)
             public float[] aimMaxAngles;
             public float maxRange = 30f;
             public List<(Vector3 c, float r)> walls = new List<(Vector3, float)>();
@@ -49,7 +48,7 @@ namespace Mecaota.Gunner.Tests.Models
 
             public float AimLimit(int i) => aimMaxAngles[i];
 
-            // 0.3.0 / 0.4.0 の元の _SolveFor(比べる相手)。limit は当時の rig の aimMaxAngle
+            // 比較用の従来型角度優先選択モデル (固定角度上限 limit を使用)
             public int OldSolveFor(Vector3 point, float limit, out Vector3 dirOut)
             {
                 int best = -1; float bestAngle = 1e9f; dirOut = default;
@@ -138,7 +137,7 @@ namespace Mecaota.Gunner.Tests.Models
 
             public static bool InAim(int i, int mask) => mask == 0 || (mask & (1 << i)) != 0;
 
-            // _FireVolley が撃つ射出口の一覧
+            // _FireVolley が発射対象とする射出口一覧 (mask と aimEmitters の論理積)
             public List<int> VolleyEmitters(int mask)
             {
                 var list = new List<int>();
@@ -147,7 +146,7 @@ namespace Mecaota.Gunner.Tests.Models
             }
         }
 
-        // 前と後ろに射出口を1つずつ持つ形(ローカル: +X が正面、+Y が上。射出口0 =後ろ、射出口1 = 前)。口は正面・水平、お尻は後ろ向きで水平から50度下。
+        // 前後 2 射出口モデル (ローカル +X が正面、+Y が上)。射出口 0 (後方) は水平から下向き 50 度、射出口 1 (前方) は正面水平向き。
         static Rig TwoEmitterRig(float buttLimit, float mouthLimit, bool perEmitter)
         {
             var r = new Rig();
@@ -169,7 +168,7 @@ namespace Mecaota.Gunner.Tests.Models
             var rnd = new Random(12345);
             Vector3 RandPoint() => new Vector3((float)(rnd.NextDouble() * 12 - 6), (float)(rnd.NextDouble() * 4 - 1), (float)(rnd.NextDouble() * 12 - 6));
 
-            // 1. 既定値: 可動域が既定の 60 なら _SolveFor(= _SolveWithin(p, 0))は元の _SolveFor とビット単位で同じ
+            // 1. 既定値 60 度での選択モデル比較: 角度上限 0 指定 (AimLimit 参照) の SolveWithin と固定上限 60 度の OldSolveFor が一致することを検証
             {
                 var r = TwoEmitterRig(0, 0, false);
                 r.walls.Add((new Vector3(1.5f, 0.8f, 0.5f), 0.4f));
@@ -184,7 +183,7 @@ namespace Mecaota.Gunner.Tests.Models
                 Check("既定値で _SolveFor が元と同じ(5000点)", diff == 0, $"違い {diff} 件");
             }
 
-            // 2. _SolveWithin(p, 角度) は、元の _SolveFor をその角度で解いた結果と同じ
+            // 2. 明示角度指定の比較: SolveWithin(p, maxAngle) と OldSolveFor(p, maxAngle) が一致することを検証
             {
                 var r = TwoEmitterRig(0, 0, false);
                 int diff = 0;
@@ -202,17 +201,17 @@ namespace Mecaota.Gunner.Tests.Models
                 Check("_SolveWithin = 元の _SolveFor をその角度で解いた結果", diff == 0, $"違い {diff} 件");
             }
 
-            // 3. 狙い 0/20/40/60/80 度: 射出口ごとの角度で切る所(Wish の円錐)
+            // 3. Wish による照準円錐クランプと射出口別 turnLimits[0] の検証 (0 / 20 / 40 / 60 / 80 度)
             {
                 var sbLine = new StringBuilder();
                 bool ok = true;
                 foreach (float aim in new[] { 0f, 20f, 40f, 60f, 80f })
                 {
-                    // 休みの向き +Z から左右に aim 度
+                    // 初期向き +Z から水平方向へ aim 度
                     Vector3 rest = Vector3.UnitZ;
                     Vector3 w = new Vector3((float)Math.Sin(aim * Deg), 0, (float)Math.Cos(aim * Deg));
-                    float clampDefault = Math.Min(UAngle(rest, w), 60f);    // 既定 60
-                    float clampWide = Math.Min(UAngle(rest, w), 100f);      // aimMaxAngles 100
+                    float clampDefault = Math.Min(UAngle(rest, w), 60f);    // 既定上限 60 度
+                    float clampWide = Math.Min(UAngle(rest, w), 100f);      // turnLimits[0] = 100 度想定
                     float expDef = Math.Min(aim, 60f), expWide = aim;
                     if (Math.Abs(clampDefault - expDef) > 0.01f || Math.Abs(clampWide - expWide) > 0.01f) ok = false;
                     sbLine.Append($"{aim}→{clampDefault:F1}/{clampWide:F1} ");
@@ -223,7 +222,7 @@ namespace Mecaota.Gunner.Tests.Models
                     $"{r.AimLimit(0)} / {r.AimLimit(1)}");
             }
 
-            // 4. 最寄りの射出口: 口とお尻
+            // 4. 距離ベース選択 (SolveNearest) と単一射出口判定 (SolveFrom): 前後 2 射出口モデル
             {
                 var r = TwoEmitterRig(100, 100, true);
                 float chest = 1.3f;
@@ -241,29 +240,29 @@ namespace Mecaota.Gunner.Tests.Models
                     int got = r.SolveNearest(c.p, -1, 0f);
                     Check("最寄り: " + c.name, got == c.expect, $"選んだ {got}(期待 {c.expect})、壁の確認 {r.solveCasts} 回");
                 }
-                // 真上 3 m: 口からの角度は 100 度を少し超え、お尻は届かない → どちらも無し
+                // 真上 3 m: 前方射出口 (100 度超過) も後方射出口も照準範囲外のため候補なし (-1)
                 int up = r.SolveNearest(new Vector3(0f, 3f, 0f), -1, 0f);
                 float mouthUp = UAngle(r.rest[1], new Vector3(0f, 3f, 0f) - r.pos[1]);
                 Check("真上 3 m", up == -1, $"選んだ {up}(口からの角度 {mouthUp:F1} 度 > 100)");
-                // 近い口が壁でふさがれた → 次に近いお尻(両方が届く真横の帯)。
-                // この近似の形では、お尻 100 度は胸の高さの真横まで届かない(約112度)ので、お尻を 120 度にして確かめる。
+                // 最寄りの前方射出口が障害物で遮蔽された場合、次点の候補へフォールバックする検証。
+                // この座標配置では胸の高さの真横が後方射出口から約 112 度となるため、後方射出口の上限を 120 度に設定して両方が届く帯域を作る。
                 var rw = TwoEmitterRig(120, 100, true);
                 Vector3 side = new Vector3(0.1f, chest, 3f);
                 rw.walls.Add((rw.pos[1] + Vector3.Normalize(side - rw.pos[1]) * 0.5f, 0.15f));
                 int got2 = rw.SolveNearest(side, -1, 0f);
                 Check("口が壁でふさがれた真横 → お尻", got2 == 0 && rw.solveCasts == 2, $"選んだ {got2}、壁の確認 {rw.solveCasts} 回");
-                // 角度の外の射出口は候補外(既定 60 度の rig で真後ろ → 口は外、お尻は休みから 68 度で外 → 無し)
+                // 照準角度外の射出口はレイキャスト前に除外される (上限 60 度では真後ろも後方射出口から約 68 度となり候補なし)
                 var r60 = TwoEmitterRig(0, 0, false);
                 int got3 = r60.SolveNearest(new Vector3(-3f, chest, 0f), -1, 0f);
                 Check("既定60度で真後ろ胸の高さ(お尻の休みから約68度)", got3 == -1 && r60.solveCasts == 0, $"選んだ {got3}、壁の確認 {r60.solveCasts} 回");
-                // _SolveFrom
+                // SolveFrom (射出口インデックス指定の到達可否)
                 bool fromMouthFront = r.SolveFrom(1, new Vector3(3f, chest, 0f));
                 bool fromMouthBack = r.SolveFrom(1, new Vector3(-3f, chest, 0f));
                 Check("_SolveFrom: 口から正面は届く・真後ろは届かない", fromMouthFront && !fromMouthBack);
             }
 
-            // 5. ちらつき止め: 真横の境目をゆっくり行き来し、細かく揺れる相手(0.2 秒ごとに見回る)。
-            //    両方が届く帯を作るため、お尻は 120 度(近似の形では 100 度だと真横の胸の高さに届かない)。
+            // 5. チャタリング防止 (ヒステリシスと切り替え保持時間): 切り替え境界付近を 0.2 秒周期で往復・振動する目標に対する挙動を検証。
+            //    両射出口の照準可能領域を重ねるため、後方射出口の上限は 120 度に設定する。
             {
                 var r = TwoEmitterRig(120, 100, true);
                 float margin = 0.2f, hold = 0.5f;
@@ -272,7 +271,7 @@ namespace Mecaota.Gunner.Tests.Models
                 float minGap = 99f;
                 var log = new StringBuilder();
                 float t = 0f;
-                // 角度 θ(正面 0 度、後ろ 180 度)を 60→120→60 度とゆっくり動かし、±3 度の揺れを足す
+                // 方位角 θ (正面 0 度・後方 180 度) を 60→120→60 度へ往復させ、±3 度の高周波振動を加える
                 for (int k = 0; k < 600; k++, t += 0.2f)
                 {
                     float baseTheta = 90f + 30f * (float)Math.Sin(k * 2 * Math.PI / 300.0);
@@ -295,10 +294,10 @@ namespace Mecaota.Gunner.Tests.Models
                         current = got;
                     }
                 }
-                // 境目付近の揺れ(±3 度、0.2 秒ごと)でも、替わるのは帯を越えた時だけ: 2往復(60→120→60 度を2回)で4回
+                // 境界付近の ±3 度振動 (0.2 秒間隔) ではヒステリシス帯を越えた時のみ切り替わる (2 往復で 4 回)
                 Check("ちらつき止め(±3度の揺れ、2往復)", fastSwitch == 0 && switches == 4,
                     $"替わった回数 {switches}、最短の間隔 {minGap:F1} 秒、0.5 秒より早い切り替え {fastSwitch} 件 {log}");
-                // 帯の幅: 境目で口とお尻の距離の差が 0.2 m になる角度
+                // ヒステリシス帯域幅の確認: 前後射出口との距離差が 0.2 m となる角度範囲
                 float lo = 0, hi = 0;
                 for (float th = 60; th <= 120; th += 0.1f)
                 {
@@ -308,7 +307,7 @@ namespace Mecaota.Gunner.Tests.Models
                     if (d > -margin) hi = th;
                 }
                 sb.AppendLine($"  参考: 替えない帯 = 正面から {lo:F1}〜{hi:F1} 度(3 m、胸の高さ)");
-                // 揺れを足さなくても切り替えは往復ごとに2回
+                // 振動なしの基準ケースでも切り替え回数は 1 往復あたり 2 回
                 int current2 = -1, sw2 = 0;
                 for (int k = 0; k < 600; k++)
                 {
@@ -318,7 +317,7 @@ namespace Mecaota.Gunner.Tests.Models
                     if (got != current2) { if (current2 >= 0) sw2++; current2 = got; }
                 }
                 Check("揺れなし2往復の切り替え", sw2 == 4, $"{sw2} 回(期待 4)");
-                // 比べる: 余裕も待ちも無いと、同じ揺れで何度も替わる。帯より大きい揺れ(±15 度)でも、待ちで 0.5 秒以内に2回替わらない
+                // 比較検証: ヒステリシス・保持時間なしでは連続切り替えが発生する一方、保持時間 (0.5 秒) 内は ±15 度の大きな揺れでも再切り替えを抑止する
                 {
                     int cur = -1, swNone = 0, swBig = 0, fastBig = 0; float hu = -1f, ls = -10f, tt = 0f;
                     for (int k = 0; k < 600; k++, tt += 0.2f)
@@ -338,21 +337,21 @@ namespace Mecaota.Gunner.Tests.Models
                         int g = r.SolveNearest(p, cur, tt < hu ? 1000f : margin);
                         if (g != cur)
                         {
-                            // 待ちの間に替わってよいのは、今の射出口が届かなくなった時だけ(設計どおり)
+                            // 保持時間内の切り替えを許容するのは、現在選択中の射出口が照準範囲外または遮蔽状態になった場合のみ
                             if (cur >= 0) { swBig++; if (tt - ls < hold - 1e-4f && r.SolveFrom(cur, p)) fastBig++; }
                             ls = tt; hu = tt + hold; cur = g;
                         }
                     }
                     Check("帯より大きい揺れ(±15度): 待ちの間は、今の射出口が届く限り替わらない", fastBig == 0, $"替わった回数 {swBig}(届かなくなって替わったものを含む)、待ちを破った切り替え {fastBig} 件(参考: 余裕も待ちも無いと ±3 度で {swNone} 回)");
                 }
-                // keep が届かなくなったら待たずに替える(大きな余裕を渡していても)
+                // 現在維持中の射出口 (keep) が照準角度外になった場合は、大きなマージン指定時でも保持せず即座に切り替える
                 var rw = TwoEmitterRig(120, 100, true);
                 Vector3 back = new Vector3(-3f, 1.3f, 0f);
                 int got3 = rw.SolveNearest(back, 1, 1000f);
                 Check("keep(口)が角度の外 → 待たずにお尻", got3 == 0, $"選んだ {got3}");
             }
 
-            // 6. 狙う組と一斉射
+            // 6. 照準対象マスク (_SetAimEmitters) と一斉射 (_FireVolley) のフィルタリング
             {
                 var r = TwoEmitterRig(100, 100, true);
                 var cases = new (int input, int expect)[] { (-1, 0), (0, 0), (3, 0), (1, 1), (2, 2), (4, 0), (5, 1) };
@@ -367,19 +366,19 @@ namespace Mecaota.Gunner.Tests.Models
                 Check("一斉射 = mask かつ 狙う組", all == "0,1" && butt == "0" && none == "", $"全部[{all}] お尻だけ[{butt}] 口の mask×お尻の組[{none}]");
             }
 
-            // 7. 暴れ止め: 狙える角度が 80 度以下なら左右の保持は起きない。上下 80 度を超えると左右の目標を保つ
+            // 7. ジンバル抑制 (FlipPitch = 80 度、非 Wide モード側の Euler 方式): 照準上限 80 度以下では yaw 保持が発動せず、|pitch| > 80 度でのみ yaw 目標を保持する
             {
                 int triggered = 0;
                 for (int k = 0; k < 20000; k++)
                 {
-                    // 休みの向き +Z から 60 度以内の任意の向き(Wish が切った後の向き)
+                    // 初期向き +Z から 60 度円錐内のランダム方向 (Wish クランプ後の想定範囲)
                     var w = Vector3.Normalize(new Vector3((float)(rnd.NextDouble() * 2 - 1), (float)(rnd.NextDouble() * 2 - 1), (float)(rnd.NextDouble() * 2 - 1)));
                     if (UAngle(Vector3.UnitZ, w) > 60f) continue;
                     float tp = (float)Math.Atan2(w.Y, Math.Sqrt(w.X * w.X + w.Z * w.Z)) / Deg;
                     if (tp > FlipPitch || tp < -FlipPitch) triggered++;
                 }
                 Check("可動域 60 度では暴れ止めが一度も効かない(2万方向)", triggered == 0, $"効いた {triggered} 件");
-                // 真上付近で細かく揺れる相手(上下 84〜89 度、数 cm の揺れ): 左右の目標が暴れない
+                // 天頂付近 (仰角 84〜89 度) で微小振動する目標に対して yaw 目標値が暴れないことを検証
                 {
                     float followYaw = 30f, holdSwing = 0f, rawMin = 999f, rawMax = -999f;
                     for (int k = 0; k < 200; k++)
@@ -394,14 +393,14 @@ namespace Mecaota.Gunner.Tests.Models
                     }
                     Check("真上付近で揺れる相手の左右の目標", holdSwing <= 1e-4f, $"暴れ止めあり 揺れ {holdSwing:F1} 度 / なし {rawMin:F0}〜{rawMax:F0} 度");
                 }
-                // SteadyUp の境目: 上下 80 度ちょうどで、保った左右の角度 = 今の左右の角度なら上の軸は今までの式と同じ
+                // SteadyUp の境界連続性: |pitch| = 80 度付近で保持 yaw と現在 yaw が一致していれば up ベクトルが連続する
                 float maxDiff = 0f;
                 foreach (float yaw in new[] { -40f, 0f, 25f, 70f })
                 {
                     Quaternion turn = Euler(-79.999f, yaw, 0);
                     Vector3 dir = Vector3.Transform(Vector3.UnitZ, turn);
                     Vector3 frameUp = Vector3.Transform(Vector3.UnitY, turn);
-                    // LookRotation(dir, up = +Y) の上の軸
+                    // LookRotation(dir, Vector3.up) における算出後の上方向ベクトル
                     Vector3 lookUp = Vector3.Normalize(Vector3.UnitY - Vector3.Dot(Vector3.UnitY, dir) * dir);
                     maxDiff = Math.Max(maxDiff, UAngle(frameUp, lookUp));
                 }

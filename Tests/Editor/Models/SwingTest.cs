@@ -1,7 +1,6 @@
-// 狙える角度が 90 度を超える連動の追従を、動く相手で確かめる(休みの座標系、ボーン1本、なめらかさ 12、最低 20 度/秒、狙える角度 120)。
-// 3つの式を比べる: 直す前(左右・上下)、頭越しの案(第5回、不合格)、軸と角度(第5回の2往復目、採用)。
-// 見るもの: 射出口の向きそのもの(世界方向)の最大の速さ(度/秒、最初の寄りの後)、狙いとのずれ、20 度を超えるずれの回数、
-// 上の軸(ロール)の最大の速さ、最後の 1.5 秒の向きの幅(終わりの向きからの最大の角度)。
+// 照準上限 90 度超 (Wide モード) におけるボーン追従の動的挙動を検証する (単一ボーン、boneSmooth=12、boneMinSpeed=20°/s、照準上限=120°)。
+// 従来の Yaw/Pitch 方式 (Before)、天頂反転案 (OverTop)、および採用された軸角方式 (Axis) の 3 手法を比較する。
+// 計測項目: 初期追従後の最大角速度・目標誤差・20 度超誤差の発生回数・ロール角速度・終盤 1.5 秒の振れ幅。
 using System;
 using System.Numerics;
 using System.Text;
@@ -30,7 +29,7 @@ namespace Mecaota.Gunner.Tests.Models
             if (axis.LengthSquared() < 1e-12f) axis = Vector3.UnitY;
             return Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), limit * Deg));
         }
-        // GunnerController.AxisTurn の写し
+        // GunnerController.AxisTurn と同等の軸角回転生成
         static Quaternion AxisTurn(float yaw, float pitch)
         {
             float angle = (float)Math.Sqrt(yaw * yaw + pitch * pitch);
@@ -75,7 +74,7 @@ namespace Mecaota.Gunner.Tests.Models
                 float left = (float)Math.Sqrt(dy * dy + dp * dp);
                 float step = Math.Max(20f, left * 12f) * dt;
                 if (left <= step) { fy = ty; fp = tp; } else { fy += dy * step / left; fp += dp * step / left; }
-                // 射出口の向きと上の軸(GunnerController.AimEmitter の写し)
+                // 射出口の前方・上方向ベクトル算出 (GunnerController.AimEmitter 準拠)
                 Vector3 em, up;
                 if (method == Axis)
                 {
@@ -110,7 +109,7 @@ namespace Mecaota.Gunner.Tests.Models
         {
             var sb = new StringBuilder();
             int fails = 0;
-            // A: 背中の上(真後ろ・仰角 60)→ 左後ろ仰角 30 → 水平に回って左前 45 度
+            // ケース A: 後方上方 (仰角 60 度) -> 左後方 (仰角 30 度) -> 左前方 45 度への水平旋回
             Func<float, Vector3> a = s =>
             {
                 Vector3 d;
@@ -118,17 +117,17 @@ namespace Mecaota.Gunner.Tests.Models
                 else { float w = (s - 0.3f) / 0.7f; d = Dir(140f - 185f * w, 30f); }
                 return new Vector3(-d.X, d.Y, d.Z);
             };
-            // B: 真後ろの上(仰角 65)で左右に ±3 度(元の揺れの条件)
+            // ケース B: 真後ろ上方 (仰角 65 度) 付近での左右 ±3 度振動
             Func<float, Vector3> b = s => Dir(180f + 3f * (float)Math.Sin(s * 40f), 65f);
-            // C: 背中の上から左横(仰角 30)へ降り、前後に ±10 度行き来(z = 0 をまたぐ)
+            // ケース C: 後方上方から左横 (仰角 30 度) へ移動し、z = 0 境界をまたいで前後 ±10 度往復
             Func<float, Vector3> c = s =>
             {
                 if (s < 0.2f) { float u = s / 0.2f; return Dir(-(180f - 90f * u) - 0.01f, 60f - 30f * u); }
                 return Dir(-90f + 10f * (float)Math.Sin((s - 0.2f) * 20f), 30f);
             };
-            // D: 真後ろの至近に当たる向き(休みから約 110 度・真上寄り)で ±3 度
+            // ケース D: 初期向きから約 110 度・天頂寄りの方向で ±3 度振動
             Func<float, Vector3> d = s => Dir(180f + 3f * (float)Math.Sin(s * 30f), 70f + 3f * (float)Math.Cos(s * 23f));
-            // E: 前の普通の相手(休みから 40 度以内)をゆっくり左右に動かす(既定の範囲)
+            // ケース E: 前方 40 度以内での通常の低速左右移動
             Func<float, Vector3> e = s => Dir(-30f + 60f * s, 10f);
             (string name, Func<float, Vector3> path, float dur)[] cases =
             {
@@ -143,25 +142,25 @@ namespace Mecaota.Gunner.Tests.Models
                 var line = new StringBuilder();
                 for (int m = 0; m < 3; m++)
                     line.Append($" [{names[m]}] ずれ最大 {res[m].maxErr:F0}度・速さ最大 {res[m].maxSpeed:F0}度/秒・ロールの速さ最大 {res[m].maxRollSpeed:F0}度/秒・20度超え {res[m].big}回・終わりの幅 {res[m].endSpread:F1}度;");
-                // 合格: 軸と角度で、最初の寄りの後に 20 度を超えるずれが無く、射出口とロールの速さが 300 度/秒以下、終わりの幅 3 度以下
+                // 判定基準: 軸角方式 (Axis) で初期追従後の 20 度超誤差が 0 回、角速度およびロール角速度が 300 度/秒以下、終盤の振れ幅が 3 度以下
                 var ax = res[Axis];
                 bool ok = ax.big == 0 && ax.maxSpeed <= 300f && ax.maxRollSpeed <= 300f && ax.endSpread <= 3f;
                 if (!ok) fails++;
                 sb.AppendLine($"{cs.name}:{line} {(ok ? "OK" : "NG")}");
             }
 
-            // 参考: 狙える角度 120 の連動の球を軸と角度で追った場合との比べ。球は今までの左右・上下の式のまま(ユーザー決定 11-13)なので、
-            // ここは「もし軸と角度にしたら」向きは同じでも、ボーンと射出口のねじれが斜めでどれだけ変わるかを出す。
+            // 参考計測: 照準角 60 度範囲内における従来 Euler 方式と軸角方式 (AxisTurn) の比較。
+            // 両方式で射出口の前方ベクトルは一致し (誤差 < 0.05 度)、斜め方向でのロール角 (ねじれ) の差のみを計測する。
             {
                 float maxDirDiff = 0f, maxRoll = 0f;
                 for (float y = -60f; y <= 60f; y += 5f)
                     for (float p = -60f; p <= 60f; p += 5f)
                     {
                         Vector3 v = Wish(Dir(y, p), 60f);
-                        // 左右・上下の式
+                        // 従来の Euler 方式
                         float ey = (float)Math.Atan2(v.X, v.Z) / Deg, ep = (float)Math.Atan2(v.Y, Math.Sqrt(v.X * v.X + v.Z * v.Z)) / Deg;
                         var qe = EulerU(-ep, ey, 0);
-                        // 軸と角度
+                        // 軸角方式
                         float rho = (float)Math.Sqrt(v.X * v.X + v.Y * v.Y);
                         float ay = 0f, ap = 0f;
                         if (rho > 1e-6f) { float th = (float)Math.Atan2(rho, v.Z) / Deg; ay = th * v.X / rho; ap = th * v.Y / rho; }
@@ -173,21 +172,21 @@ namespace Mecaota.Gunner.Tests.Models
                 if (!ok) fails++;
                 sb.AppendLine($"参考(球を軸と角度にした場合): 射出口の向きの差 最大 {maxDirDiff:F3}度、ねじれの差 最大 {maxRoll:F1}度(球は今までの式なので、実際には変わらない) {(ok ? "OK" : "NG")}");
             }
-            // 扇のずらしは射出口のローカル(右 = +X)で掛かる。休みの後ろ側の上・下を狙っても、射出口の右が休みの右と逆にならないこと。
+            // 射出口ローカル右軸 (+X) の向き検証: 初期向きの後方上下を狙った場合でも、射出口の右軸が基準右軸と反転しないことを確認する。
             {
                 int flipped = 0, flippedBefore = 0, total = 0;
                 for (float yaw = -180f; yaw <= 180f; yaw += 10f)
                     for (float elev = -80f; elev <= 80f; elev += 10f)
                     {
                         Vector3 v = Wish(Dir(yaw, elev), 120f);
-                        // 休みの後ろ側の、上か下寄り(|y| > |x|。左右・上下の式で頭越しにロールしていた所)だけ。
-                        // 横寄りの後ろは休みの右と狙いの向きがほぼ平行になり、右の比べ方が決まらないので数えない(ロールの速さは上の動く相手で見る)。
+                        // 初期向きの後方上下象限 (z < 0 かつ |y| > |x|。Euler 方式で天頂反転が起きる領域) のみを抽出する。
+                        // 側方寄りは基準右軸と目標方向がほぼ平行となり符号比較が不安定なため除外し、連続的なロール速度は上の動的ケースで評価する。
                         if (v.Z >= 0f || Math.Abs(v.Y) <= Math.Abs(v.X)) continue;
                         total++;
                         float rho = (float)Math.Sqrt(v.X * v.X + v.Y * v.Y);
                         float th = (float)Math.Atan2(rho, v.Z) / Deg;
                         var qa = AxisTurn(th * v.X / rho, th * v.Y / rho);
-                        // 右の軸を、狙いの向きに垂直な面で休みの右と比べる
+                        // 射出口の右軸を、目標方向に直交する平面へ射影した基準右軸と比較する
                         Vector3 right = Vector3.Transform(Vector3.UnitX, qa);
                         Vector3 restRight = Vector3.Normalize(Vector3.UnitX - Vector3.Dot(Vector3.UnitX, v) * v);
                         if (restRight.LengthSquared() > 0.01f && Vector3.Dot(right, restRight) < 0f) flipped++;

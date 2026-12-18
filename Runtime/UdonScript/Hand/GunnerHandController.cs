@@ -4,8 +4,8 @@ using VRC.SDKBase;
 
 namespace Mecaota.Gunner
 {
-    // 手持ちの発射器の本体: 入り切り、トリガーの押す・放す、当たり判定の窓を受け持ち、
-    // 終わり方をすべて1か所に集める。同期する状態は持たない: 弾と狙いは rig が同期する。
+    // 手持ち発射器の本体。所持状態の切り替え、トリガー押下/解放、AfterRelease 当たり判定ウィンドウを管理する。
+    // 同期状態は持たず、発射と照準の同期は rig が担当する。
     [UdonBehaviourSyncMode(BehaviourSyncMode.NoVariableSync)]
     public class GunnerHandController : UdonSharpBehaviour
     {
@@ -13,17 +13,17 @@ namespace Mecaota.Gunner
 
         public GunnerController rig;
         public GunnerPickupInput input;
-        public GunnerMoveHold hold;               // 任意: 撃っている間もプレイヤーが歩ける
+        public GunnerMoveHold hold;               // 任意: 所持中にプレイヤーを固定したい場合に指定
 
-        public int emitter = -1;                  // -1 = 全部の射出口。番号なら持っている間の狙う組をその射出口だけにする(useEmitters より優先)
-        public int payload;                       // rig へそのまま渡す。意味は弾が決める
-        // AfterRelease: 押している間の連射は何でも素通りし、放した粒子は射出口の「当たりの間隔」ごとに当たる。
+        public int emitter = -1;                  // -1 = 全射出口。0 以上なら所持中の照準・発射をその射出口のみに限定(useEmitters より優先)
+        public int payload;                       // rig へ渡す整数 payload。解釈はレシーバー側で行う
+        // CollideAfterRelease: トリガー押下中の連射は素通りし、放した後に残った粒子が streamHitInterval ごとに当たる。
         public int collideMode = CollideAlways;
-        public float releaseWindow = 3f;          // AfterRelease: 放した粒子がまだ当たってよい秒数の上限
-        public bool followBone;                   // 持っている間は rig のボーンの連動を on にする(終わったら戻す)
+        public float releaseWindow = 3f;          // CollideAfterRelease: トリガーを放した後に当たり判定を残す最大秒数
+        public bool followBone;                   // 所持中のみ rig のボーン連動を有効にする(終了時に元へ戻す)
         public bool resetAimOnEnd = true;
-        // 持っている間に rig へ入れる「狙う射出口の組」(ビット i = 射出口 i。rig._SetAimEmitters)。0 = 触らない(今までどおり)。
-        // 終わったら全部に戻す。
+        // 所持中に rig へ設定する照準対象マスク(ビット i = 射出口 i、rig._SetAimEmitters)。0 = 変更せず全射出口を使用。
+        // 所持終了時に -1(全射出口)へ戻す。
         public int useEmitters;
 
         private bool active;
@@ -46,7 +46,7 @@ namespace Mecaota.Gunner
             Deactivate();
             if (closePending)
             {
-                // 後で窓を閉じる Update が無いので、rig の設定を今すぐ戻す。
+                // 以降の Update でウィンドウを閉じられないため、rig の当たり判定設定を即座に戻す。
                 closePending = false;
                 if (rig != null) rig._SetCollision(true);
             }
@@ -54,11 +54,11 @@ namespace Mecaota.Gunner
 
         public override void OnPlayerRespawn(VRCPlayerApi player)
         {
-            // まだ持っていれば、次のフレームに Update が入れ直す。
+            // リスポーン後も所持中であれば、次フレームの Update で再度有効化される。
             if (Utilities.IsValid(player) && player.isLocal) Deactivate();
         }
 
-        // 拾う・落とす時に入力から、またここで毎フレーム呼ばれる。持つ手が変わった時や rig が無効になった時も終える。
+        // ピックアップの着脱時に入力側から、また所持状態変化に追従するため毎フレーム呼ばれる。持ち手変更や rig 無効化時も終了する。
         public void _Refresh()
         {
             bool want = Want();
@@ -81,7 +81,7 @@ namespace Mecaota.Gunner
                 rig._SetCollision(false);
             }
             rig._StartStreamWith(payload);
-            streaming = true;  // 撃つ前のクリップの合図を待っている間は、まだ連射中ではない
+            streaming = true;  // preFireClip の _AnimFire 待機中も連射フラグを立てて StopStream() を受け付ける
         }
 
         public void _OnUseUp()
@@ -97,7 +97,7 @@ namespace Mecaota.Gunner
 
         public bool _IsActive() { return active; }
 
-        // ---------------- 入り切り ----------------
+        // ---------------- 有効化 / 無効化 ----------------
 
         private bool Want()
         {
@@ -106,9 +106,9 @@ namespace Mecaota.Gunner
 
         private void Activate()
         {
-            // ボーンの連動を使う球は、拾った時に rig のオーナーを取る(狙いを拾った時点から全員へ送るため)。
-            // rig のボーンの連動が最初から入の時は下の _SetBoneFollow が呼ばれずオーナーを取らないので、ここで取る。
-            // followBone が偽の球は今までどおり、最初に撃つ時にオーナーを取る。
+            // followBone が有効な手持ちオブジェクトは、取得時に rig のオーナー権を取り、照準を最初から他端末へ同期する。
+            // rig 側で最初から boneFollow が true の場合も下の _SetBoneFollow が呼ばれないため、ここで取得する。
+            // followBone が false の場合は、初回発射時に rig 側でオーナー権を取得する。
             if (followBone) rig._TakeOwnership();
             active = true;
             triggerDown = false;
@@ -127,7 +127,7 @@ namespace Mecaota.Gunner
             if (collideMode == CollideAfterRelease && !closePending) rig._SetCollision(false);
         }
 
-        // 何回呼んでもよい。強制的な終わりでは何にも当てない: 粒子が消えるまで当たり判定は off のまま。
+        // 冪等な終了処理。強制終了時はパーティクルが消えるまで当たり判定を off のままにする。
         private void Deactivate()
         {
             if (!active) return;
@@ -137,7 +137,7 @@ namespace Mecaota.Gunner
             streaming = false;
             if (hold != null) hold._Release();
             if (rig == null) return;
-            // 狙いを先に外す。下の停止とボーンの連動 off が「狙いなし」を送り、ほかの人の画面の射出口が休みに戻る。
+            // 先に照準を解除する。続く停止とボーン連動解除が「照準なし」を同期し、他端末でも射出口が初期向きに戻る。
             if (resetAimOnEnd) rig.ResetAim();
             if (emittersChanged)
             {
@@ -166,7 +166,7 @@ namespace Mecaota.Gunner
             closeAt = Time.time + Mathf.Max(releaseWindow, 0.1f);
         }
 
-        // 放したものが何も飛んでいなければ早めに閉じる。後でほかの人が始めた連射を拾わないように。
+        // 飛翔中のパーティクルが無くなればウィンドウを早期終了し、他人が後から始めた連射へ干渉しないようにする。
         private void StepWindow()
         {
             if (rig == null) { closePending = false; return; }

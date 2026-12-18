@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace Mecaota.Gunner.EditorTools
 {
-    /// <summary>GunnerEmitter のインスペクタと、その射出口のシーンのハンドル: 姿勢、射程、狙いの扇。</summary>
+    /// <summary>GunnerEmitter のカスタムインスペクターおよびシーンハンドル (姿勢・射程・照準可動範囲)。</summary>
     [CustomEditor(typeof(GunnerEmitter)), CanEditMultipleObjects]
     public class GunnerEmitterEditor : GunnerInspectorBase
     {
@@ -17,7 +17,7 @@ namespace Mecaota.Gunner.EditorTools
         {
             EditorGUI.BeginChangeCheck();
             base.OnInspectorGUI();
-            // rig は起動時に値を写すので、Play 中の変更は写し直させる。
+            // GunnerController は起動時に GunnerEmitter の設定値を配列へコピーするため、Play モード中の編集時は再読み込みを実行する。
             if (EditorGUI.EndChangeCheck() && Application.isPlaying) Reload();
         }
 
@@ -74,7 +74,7 @@ namespace Mecaota.Gunner.EditorTools
             }
         }
 
-        /// <summary>muzzle を射出口に持つ rig と、その番号。無ければ null。</summary>
+        /// <summary>指定した muzzle を muzzles に持つ GunnerController とそのインデックスを返す。見つからない場合は null。</summary>
         internal static GunnerController RigOf(GunnerEmitter muzzle, out int index)
         {
             foreach (var rig in GunnerEditorUtil.FindInScenes<GunnerController>())
@@ -86,10 +86,10 @@ namespace Mecaota.Gunner.EditorTools
             return null;
         }
 
-        /// <summary>一覧の 1 行目(射出の向き)。無ければ null。</summary>
+        /// <summary>turns 配列の先頭要素 (射出基準 Transform) を返す。未設定時は null。</summary>
         internal static Transform Aim(GunnerEmitter muzzle) => muzzle != null && muzzle.turns != null && muzzle.turns.Length > 0 ? muzzle.turns[0] : null;
 
-        /// <summary>連動の先端のボーン(一覧の 2 行目)。連動しない射出口は null。</summary>
+        /// <summary>turns 配列の 2 番目要素 (ボーン連動の先端ボーン) を返す。非連動時は null。</summary>
         internal static Transform Tip(GunnerEmitter muzzle) => muzzle != null && muzzle.turns != null && muzzle.turns.Length > 1 ? muzzle.turns[1] : null;
 
         internal static float AimLimit(GunnerEmitter muzzle) => muzzle.turnLimits != null && muzzle.turnLimits.Length > 0 ? muzzle.turnLimits[0] : 0f;
@@ -102,11 +102,11 @@ namespace Mecaota.Gunner.EditorTools
             var em = Aim(muzzle);
             if (em == null || Event.current.type != EventType.Repaint) return;
             Handles.color = RangeLine;
-            // 移動ハンドルの Z 軸と重ならないよう、それより長くする。
+            // 移動ギズモの Z 軸と重ならない長さで方向矢印を描画する。
             Handles.ArrowHandleCap(0, em.position, em.rotation, HandleUtility.GetHandleSize(em.position) * 2f, EventType.Repaint);
         }
 
-        /// <summary>射出口自身が Target Rotation Transform なら、Unity のハンドルとぶつかるので姿勢のハンドルを出さない。</summary>
+        /// <summary>射出基準 Transform と射程・照準可動範囲のシーンハンドルを描画する。射出基準が自身の場合は Unity 標準ギズモと競合するため姿勢ハンドルを省略する。</summary>
         private static void DrawHandles(GunnerEmitter muzzle, int index)
         {
             var em = Aim(muzzle);
@@ -120,7 +120,7 @@ namespace Mecaota.Gunner.EditorTools
             float angle = Mathf.Clamp(AimLimit(muzzle), 0f, 180f);
             float fan = Mathf.Min(range, size * 1.5f);
 
-            // 狙いは休み方向からここまで届く: 左右に扇を1つ、上下に1つ。
+            // 初期向き (+Z) を基準に、水平・垂直方向の照準可動範囲を扇形で描画する。
             Handles.color = FanFill;
             Handles.DrawSolidArc(pos, up, Quaternion.AngleAxis(-angle, up) * fwd, angle * 2f, fan);
             Handles.DrawSolidArc(pos, right, Quaternion.AngleAxis(-angle, right) * fwd, angle * 2f, fan);

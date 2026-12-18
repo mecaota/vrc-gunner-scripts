@@ -62,8 +62,8 @@ This version renames `GunnerRig` to `GunnerController` and merges `GunnerStream`
 - `GunnerEmitter` の `pivot`・`linkBones`・`aimMaxAngle`・ボーンの上限(`boneYawMax`・`bonePitchUpMax`・`bonePitchDownMax`)を、Target Rotation Transform の一覧(`turns`。行ごとの可動域は `turnLimits`)1 つに置き換えました。1 行目が射出の向き、2 行目からが連動するボーン(先端 → 根元)です。古い値を移すには、**Tools > Gunner > Check Window** を開き、射出口ごとに「Target Rotation Transform の 1 行目(射出の向き)が空です」の「直す」を押してください。古い欄は隠れて残り、次に互換を切る版で消えます。ボーンの行の可動域は角度 1 つで、古い左右の上限の値が入ります。上下の区別は無くなりました。
 - A limit of 0 no longer means 60; it means the row does not turn. New rows start at 60, and **Fix** turns an old aim limit of 0 into 60.
 - 可動域の「0 なら 60」をやめました。0 は「回さない」です。新しい行の初期値は 60 で、移行の「直す」は古い可動域の 0 を 60 にします。
-- The `GameObject > Gunner` menus (Add Gunner Rig, Add Emitter, Add Emitter At Body Part) and the **+ Add parent bone** button are removed. Add the components by hand (see Quick start in README).
-- `GameObject > Gunner` のメニュー(Add Gunner Rig、Add Emitter、Add Emitter At Body Part)と「+ 親のボーンを足す」ボタンを削除しました。部品は手で付けます(README の Quick start を参照)。
+- The `GameObject > Gunner` menus (Add Gunner Rig, Add Emitter, Add Emitter At Body Part) and the **+ Add parent bone** button are removed. Add the components by hand (see "はじめての使い方" (Getting started) in README).
+- `GameObject > Gunner` のメニュー(Add Gunner Rig、Add Emitter、Add Emitter At Body Part)と「+ 親のボーンを足す」ボタンを削除しました。部品は手で付けます(README の「はじめての使い方」を参照)。
 - Removed public editor API: `GunnerController.DefaultAimLimit`, the `GunnerSetup` static methods (`RigFor`, `AttachRig`, `AddEmitter`, `Muzzles`, `Follow`, `EnsureStream`, `Parts`, `ExcludeLayer`), and `GunnerEditorUtil.AddUdon` and `UniqueChildName`.
 - 公開していた API を削除しました: `GunnerController.DefaultAimLimit`、`GunnerSetup` の static メソッド(`RigFor`・`AttachRig`・`AddEmitter`・`Muzzles`・`Follow`・`EnsureStream`・`Parts`・`ExcludeLayer`)、`GunnerEditorUtil.AddUdon`・`UniqueChildName`。
 

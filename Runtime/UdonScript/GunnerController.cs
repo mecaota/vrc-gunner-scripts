@@ -1500,6 +1500,7 @@ namespace Mecaota.Gunner
             arrived[s] = false;
             slotDropped[s] = false;
             slotReplay[s] = false;
+            launchWorld[s] = kWorld[s];
             bool valid = ValidEmitter(e);
             bool resolved = valid && Resolve(kMeta[s], kLocal[s]);
             Vector3 point = wish;

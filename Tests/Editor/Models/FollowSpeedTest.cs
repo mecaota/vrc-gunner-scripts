@@ -1,7 +1,6 @@
-// 追従の回る速さの上限(GunnerController.boneMaxSpeeds)を、動く相手で確かめる。射出口は原点で休みの向き +Z、相手の胸を狙う。
-// 追従の式は GunnerController.StepLinks / StepFollowLimited の写し(なめらかさ 10、最低 30 度/秒、加速の上限 = 上限 / 0.25 秒)。
-// 見るもの: 射出口の向きそのものの最大の回る速さ(度/秒)と最大の加速(度/秒²)、相手が止まった後に追いつくか、
-// 上限 0(既定)で今の式とビット単位で同じか。
+// 追従角速度上限 (公開設定 GunnerEmitter.boneMaxSpeed からコピーされる private 配列 GunnerController.boneMaxSpeeds) の挙動を検証する。
+// 射出口は原点・初期向き +Z とし、GunnerController.StepLinks / StepFollowLimited と同等の式 (boneSmooth=10, boneMinSpeed=30°/s, 加速上限=maxSpeed/0.25s) を用いる。
+// 検証項目: 射出口の最大角速度・最大角加速度、目標停止後の収束時間、maxSpeed=0 (既定) 時に通常追従式とビット単位で一致すること。
 using System;
 using System.Numerics;
 using System.Text;
@@ -12,7 +11,7 @@ namespace Mecaota.Gunner.Tests.Models
     {
         const float Deg = (float)(Math.PI / 180.0);
         const float Smooth = 10f, MinSpeed = 30f, RampTime = 0.25f, Dt = 1f / 60f;
-        const float Tolerance = 1e-4f;   // 度・度/秒。0 と比べる時の許容
+        const float Tolerance = 1e-4f;   // 角度 (度) および角速度 (度/秒) 比較時の許容誤差
         static bool Near(float a, float b) => Math.Abs(a - b) <= Tolerance;
 
         static float UAngle(Vector3 a, Vector3 b)
@@ -42,8 +41,8 @@ namespace Mecaota.Gunner.Tests.Models
             public float fy, fp, vy, vp;
             public bool axis;
             public float maxSpeed;
-            public bool snapped;          // このフレームで目標を越えて(または止まって)目標に合わせた
-            public float snapSpeed;       // その直前の速さ(度/秒。止まった時の「止まり方の強さ」)
+            public bool snapped;          // 当フレームで目標角に到達・通過し、目標値へクランプして停止したか
+            public float snapSpeed;       // 停止クランプ直前の角速度 (度/秒。停止時の速度不連続量)
             public void Step(Vector3 v) { StepDt(v, Dt); }
             public void StepDt(Vector3 v, float dt)
             {
@@ -65,7 +64,7 @@ namespace Mecaota.Gunner.Tests.Models
                 float left = (float)Math.Sqrt(dy * dy + dp * dp);
                 if (maxSpeed > 0f)
                 {
-                    // StepFollowLimited の写し
+                    // GunnerController.StepFollowLimited と同等の速度・加速度制限付き追従
                     float h = dt < 0.1f ? dt : 0.1f;
                     if (h <= 0f) return;
                     float accel = maxSpeed / RampTime;
@@ -92,7 +91,7 @@ namespace Mecaota.Gunner.Tests.Models
                 }
                 else
                 {
-                    // 今までの式
+                    // 上限なし (boneMaxSpeed <= 0) 時の通常追従
                     float step = Math.Max(MinSpeed, left * Smooth) * dt;
                     if (left <= step) { fy = ty; fp = tp; }
                     else { fy = fy + dy * step / left; fp = fp + dp * step / left; }
@@ -103,13 +102,13 @@ namespace Mecaota.Gunner.Tests.Models
 
         struct Res { public float maxSpeed, maxAccel, endErr, settle, accelAt, maxStop; public int stops; }
 
-        // path: 時刻 → 相手の胸の位置(射出口から見た)。dur 秒動き、その後 3 秒止まる。
+        // path: 時刻に対する目標位置 (射出口相対)。dur 秒移動後、3 秒間静止する。
         static Res Run(Func<float, Vector3> path, float dur, float maxSpeed, bool axis, float limit)
         {
             var f = new Follow { maxSpeed = maxSpeed, axis = axis };
             var r = new Res { settle = -1f };
             Vector3 prev = Vector3.UnitZ, prevVel = Vector3.Zero;
-            // 最初は止まった相手に追いついた状態から始める
+            // 初期状態として開始位置の目標へ収束済みにしてから計測を開始
             for (int k = 0; k < 600; k++) f.Step(Wish(path(0f), limit));
             prev = f.Dir;
             float end = dur + 3f;
@@ -119,15 +118,15 @@ namespace Mecaota.Gunner.Tests.Models
                 Vector3 target = Wish(path(Math.Min(t, dur)), limit);
                 f.Step(target);
                 Vector3 cur = f.Dir;
-                Vector3 vel = (cur - prev) / Dt;                     // 1秒あたりの向きの変化(ラジアン相当)
+                Vector3 vel = (cur - prev) / Dt;                     // 単位方向ベクトルの時間微分 (角速度ベクトル、rad/s 相当)
                 float speed = vel.Length() / Deg;
-                // 加速は球面に沿う成分だけ(向きの球の上を回る時の、中心へ向かう成分は「急さ」ではないので除く)
+                // 単位球面上の接線成分のみを角加速度として評価する (等速円運動でも生じる法線方向の向心加速度成分を除外)
                 Vector3 acc = (vel - prevVel) / Dt;
                 Vector3 n = Vector3.Normalize(cur);
                 acc -= Vector3.Dot(acc, n) * n;
                 float accel = acc.Length() / Deg;
                 r.maxSpeed = Math.Max(r.maxSpeed, speed);
-                // 目標に追いついて止まったフレーム(とその次)は、止まり方として別に数える(行き過ぎない代わりに、そこで速さが 0 になる)
+                // 目標到達による停止クランプ発生フレームと次フレームは、連続加速のピーク計測から除外し snapSpeed 側で評価する
                 if (f.snapped) { r.stops++; r.maxStop = Math.Max(r.maxStop, f.snapSpeed); skipAccel = 2; }
                 if (t > Dt && skipAccel == 0 && accel > r.maxAccel) { r.maxAccel = accel; r.accelAt = t; }
                 if (skipAccel > 0) skipAccel--;
@@ -144,7 +143,7 @@ namespace Mecaota.Gunner.Tests.Models
         {
             var sb = new StringBuilder();
             int fails = 0;
-            // 相手の胸は射出口より 0.8 m 高い、前方の位置
+            // 目標位置 (射出口より 0.8 m 高い前方) を移動するテストケース
             (string name, Func<float, Vector3> path, float dur, bool axis, float limit)[] cases =
             {
                 ("走る相手が 2 m 前を 6 m/秒で横切る", t => new Vector3(-6f + 6f * t, 0.8f, 2f), 2f, false, 60f),
@@ -159,15 +158,14 @@ namespace Mecaota.Gunner.Tests.Models
             {
                 var off = Run(c.path, c.dur, 0f, c.axis, c.limit);
                 var on = Run(c.path, c.dur, Limit, c.axis, c.limit);
-                // 向きの速さは 2つの値の速さ以下(左右・上下では上を向くほど小さい)。加速は上限の 1.15 倍まで(向きの曲がりのぶんの余裕)
-                // 追いついて止まる時の直前の速さは上限の半分(60 度/秒)まで(1フレームで止まっても目立たない大きさ)。回数は参考
+                // 合成角速度は上限 (Limit) 以下、接線角加速度は方向転換分の余裕を含め上限/RampTime の 1.15 倍以下とする。
+                // 停止クランプ直前の角速度は上限の半分 (60 度/秒) 以下に収まることを検証する。
                 bool ok = on.maxSpeed <= Limit * 1.02f && on.maxAccel <= Limit / RampTime * 1.15f && on.endErr < 0.5f && on.settle >= 0f
                     && on.maxStop <= Limit * 0.5f;
                 if (!ok) fails++;
                 sb.AppendLine($"{c.name}: 上限 {Limit} 度/秒 → 最大の速さ {on.maxSpeed:F0} 度/秒・最大の加速 {on.maxAccel:F0} 度/秒²・追いついて止まる {on.stops} 回(止まる直前の速さ 最大 {on.maxStop:F0} 度/秒)・止まってから追いつくまで {on.settle:F2} 秒 / 上限なし(今まで) → {off.maxSpeed:F0} 度/秒・{off.maxAccel:F0} 度/秒² {(ok ? "OK" : "NG")}");
             }
-            // 上限 0 は今までの式とビット単位で同じ(StepFollowLimited を通らない。同じ相手で今の式を2回走らせて比べる意味は無いので、
-            // GunnerController の分岐の写しが「上限 0 → 今の式」になっていることを、別に書いた今の式と比べる)
+            // maxSpeed = 0 の分岐が、StepFollowLimited を経由せず既存の通常追従式とビット単位で一致することを検証する
             {
                 int diff = 0;
                 var rnd = new Random(5);
@@ -189,8 +187,8 @@ namespace Mecaota.Gunner.Tests.Models
                 if (!ok) fails++;
                 sb.AppendLine($"上限 0(既定)は今までの式とビット単位で同じ: 2000 通りで違い {diff} 件 {(ok ? "OK" : "NG")}");
             }
-            // フレームの刻み(10/20/30/60/90 fps)と、動いている途中の 0.4 秒の処理落ち1回: 60 度先の目標へ回って止まる、
-            // 休みへ戻る。行き過ぎ(目標を越えた量)が 0、止まった後の値が目標とちょうど同じ(休みでは 0)であること。
+            // 各フレームレート (10/20/30/60/90 fps) および 0.4 秒のスパイク発生時のオーバーシュート・収束検証。
+            // 60 度目標への回転および初期向き復帰の両方で、オーバーシュートが許容値以下かつ目標到達後に完全停止することを確認する。
             foreach (float maxSp in new[] { 120f, 180f })
             {
                 var line = new StringBuilder();
@@ -202,7 +200,7 @@ namespace Mecaota.Gunner.Tests.Models
                     var f = new Follow { maxSpeed = maxSp };
                     Vector3 goal = Vector3.Transform(Vector3.UnitZ, EulerU(0, 60f, 0));
                     float over = 0f;
-                    // 回る(3 秒)
+                    // 目標 (60 度) へ回転 (3 秒間)
                     for (float t = 0f; t < 3f; t += dt)
                     {
                         float step = hitch && t >= 0.2f && t < 0.2f + dt ? 0.4f : dt;
@@ -210,9 +208,9 @@ namespace Mecaota.Gunner.Tests.Models
                         over = Math.Max(over, f.fy - (float)Math.Atan2(goal.X, goal.Z) / Deg);
                     }
                     float goalYaw = (float)Math.Atan2(goal.X, goal.Z) / Deg;
-                    // 浮動小数の比べには許容を置く(Unity の Mono では中間の精度が違い、0 や同じ値がわずかにずれることがある)
+                    // Mono / .NET 間の中間浮動小数点精度差を吸収するため Near で許容誤差を判定
                     bool stopped = Near(f.fy, goalYaw) && Near(f.fp, 0f) && Near(f.vy, 0f) && Near(f.vp, 0f);
-                    // 休みへ戻る(3 秒)
+                    // 初期向きへ復帰 (3 秒間)
                     float overBack = 0f;
                     for (float t = 0f; t < 3f; t += dt)
                     {

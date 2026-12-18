@@ -10,12 +10,12 @@
 
 ## 0. はじめに
 
-### 必要な物
+### 必要なもの
 
-- Unity 6(6000.0)
+- Unity 6(6000.0.67f1)
 - VRChat Worlds SDK 3.10.0 以上
-- Gunner 0.19.0 以上(VCC で入れます)
-- 銃のモデル(この手順書では、用意した銃のモデルを使います。自分のモデルでもかまいません)
+- Gunner 0.19.0 以上(VCC で追加、0.20.0 対応)
+- 銃のモデル(用意したモデルでも自分のモデルでもかまいません)
 
 Gunner は、VRChat のワールド向けのギミックです。アバターでは使えません。
 
@@ -77,13 +77,13 @@ Gunner は、VRChat のワールド向けのギミックです。アバターで
 ## 3. GunnerController と射出口を付ける
 
 1. `Gun` の子に空の GameObject を作り、名前を `GunnerController` にする。
-2. `GunnerController` に GunnerController を付ける。
+2. `GunnerController` オブジェクトに GunnerController コンポーネントを付ける。
 3. `GunnerController` の子に空の GameObject を作り、名前を `Emitter` にする。
 4. `Emitter` に GunnerEmitter を付ける。
 5. GunnerEmitter のインスペクターの上のほうに、点検の行が 3 つ出る。それぞれの「直す(Fix)」を押す。
    - 「Target Rotation Transform の 1 行目(射出の向き)が空です」: 1 行目に `Emitter` 自身が入ります。
    - 「射出口 Emitter にパーティクルがありません(当たりは記録されます)」: `Emitter` の子に、弾のパーティクル `Shot` ができます。
-   - 「どの GunnerController の射出口の一覧にも入っていません」: `GunnerController` の「射出口(Emitters)」に `Emitter` が入ります。
+   - 「どの GunnerController の射出口の一覧にも入っていません」: GunnerController コンポーネントの「射出口(Emitters)」に `Emitter` が入ります。
 
 次の階層ができます。
 
@@ -94,17 +94,15 @@ Gun
       └ Shot
 ```
 
-- `GunnerController`: 全体をまとめる部品です。VRC Object Sync と同じ GameObject には置けないので、`Gun` の子に置きます。
+- `GunnerController` オブジェクト(コンポーネント): 全体をまとめる部品です。VRC Object Sync と同じ GameObject には置けないので、`Gun` の子に置きます。また、銃本体(`Gun`)や着弾音の音源などは `GunnerController` の子階層には置かないでください。
 - `Emitter`: 弾の出る場所と向きです。+Z が撃つ向きです。4 章で銃口へ動かします。
 - `Shot`: 弾のパーティクルです。
 
-UdonBehaviour の Sync Method が Continuous と表示されても、そのままでかまいません。`Gun` の VRC Object Sync に合った値です。
-
 ![ヒエラルキー。Gun の下に GunnerController、Emitter、Shot がある](../img/ch3-02-hierarchy-rig.png)
 
-![GunnerController のインスペクター。「射出口」の 0 番に Emitter が入っている](../img/ja/ch3-03a-inspector-gunnerrig.png)
+![GunnerController のインスペクター。「射出口」の 0 番に Emitter が入っている(スクリーンショットは旧名称 GunnerRig 時のもの)](../img/ja/ch3-03a-inspector-gunnerrig.png)
 
-![Emitter のインスペクター(GunnerEmitter)。Target Rotation Transform の 1 行目に Emitter、「パーティクル」に Shot が入っている](../img/ja/ch3-03b-inspector-gunneremitter.png)
+![Emitter のインスペクター(GunnerEmitter)。射出の向きに Target Rotation Transform の 1 行目、「パーティクル」に Shot が入っている(スクリーンショットは旧UI時のもの)](../img/ja/ch3-03b-inspector-gunneremitter.png)
 
 ![シーンビュー。Emitter を選んだ状態。まだ銃の原点(銃の後ろ端)にあり、撃つ向きの破線が銃口へ伸びている](../img/ch3-04-scene-emitter-selected.png)
 
@@ -127,7 +125,7 @@ UdonBehaviour の Sync Method が Continuous と表示されても、そのま�
 
 ## 5. 引き金をつなぐ
 
-引き金の部品は 2 つです。どちらも `Gun` に付けます。
+トリガー入力用のコンポーネントは 2 つです。どちらも `Gun` に付けます。
 
 1. `Gun` に GunnerPickupInput を付ける。
 2. `Gun` に GunnerHandController を付ける。
@@ -138,9 +136,13 @@ UdonBehaviour の Sync Method が Continuous と表示されても、そのま�
 
 GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロック(Move hold)」は、空のままにします。
 
+`Gun` に付けた GunnerPickupInput や GunnerHandController の UdonBehaviour で Sync Method が Continuous と表示されても、そのままでかまいません。`Gun` の VRC Object Sync に合わせた正しい値です。
+
+GunnerHandController の「射出口の番号(Emitter index)」は初期値が -1(全射出口で撃つ設定)です。このままでも `Emitter` 1 つで撃てますが、特定の射出口だけを指定したい場合は 0 などに変更します(下のスクリーンショットでは 0 が入っています)。
+
 ![GunnerPickupInput のインスペクター。「Hand Controller」に Gun が入り、「撃てる手」が「どちらでも」になっている](../img/ja/ch5-01a-inspector-pickupinput.png)
 
-![GunnerHandController のインスペクター。「GunnerController」と「入力」が入り、「移動ロック」は空](../img/ja/ch5-01b-inspector-handcontroller.png)
+![GunnerHandController のインスペクター。「GunnerController」と「入力」が入り、「移動ロック」は空(スクリーンショットは旧名称 GunnerRig 時で、射出口の番号に 0 が入っているもの)](../img/ja/ch5-01b-inspector-handcontroller.png)
 
 ## 6. 点検して撃つ
 
@@ -183,7 +185,7 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 - 単発(Single): 引き金 1 回で 1 発。
 - 連射(Stream): 引き金を引いている間、弾が流れ続ける。
 
-注意: 「連射(Stream)」は、糸や放水のように途切れず流れる撃ち方です。機関銃のように単発を繰り返す撃ち方ではありません。
+注意: 「連射(Stream)」は、連続ビームや放水のように途切れず流れる撃ち方です。機関銃のように単発を繰り返す撃ち方ではありません。
 
 1. 撃ち方を変える射出口(GunnerEmitter)を選ぶ。
 2. 「撃ち方(Fire mode)」を「連射(Stream)」にする。
@@ -217,7 +219,7 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 | 射程(m)(Range (m)) | 30 |
 | 弾の半径(m)(Shot radius (m)) | 0.05 |
 
-![Emitter_1 の GunnerEmitter。「撃ち方」が「連射」になっている](../img/ja/ch8-01a-inspector-emitter1-firemode.png)
+![Emitter_1 の GunnerEmitter。「撃ち方」が「連射」になっている(スクリーンショットは旧UI時のもの)](../img/ja/ch8-01a-inspector-emitter1-firemode.png)
 
 ![GunnerEmitter の「発射」の欄。弾の速さ 25、射程 30、弾の半径 0.05](../img/ja/ch8-01b-inspector-emitter1-fire.png)
 
@@ -236,11 +238,12 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 どの射出口で撃つかは、GunnerHandController の「射出口の番号(Emitter index)」で選びます。
 
 - 番号は、GunnerController の「射出口」の並び順で、0 から始まります。`Emitter` が 0、`Emitter_1` が 1 です。
-- -1 にすると、引き金 1 回で全部の射出口が同時に撃ちます。
+- 初期値は -1 です。-1 のままにすると、引き金 1 回で全部の射出口から同時に撃ちます。
+- `Emitter` だけなら 0、`Emitter_1` だけなら 1 を入力します(下のスクリーンショットは 0 の例です)。
 
 ![ヒエラルキー。GunnerController の下に Emitter と Emitter_1 がある(10 章の FireSound も写っている)](../img/ch9-01-hierarchy-two-emitters.png)
 
-![GunnerHandController の欄。「射出口の番号」が 0](../img/ja/ch9-02-inspector-handcontroller-emitter-index.png)
+![GunnerHandController の欄。「射出口の番号」が 0(初期値は -1、スクリーンショットは旧名称 GunnerRig 時のもの)](../img/ja/ch9-02-inspector-handcontroller-emitter-index.png)
 
 ## 10. 音と着弾の演出を付ける
 
@@ -254,11 +257,12 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 
 ### 着弾音と着弾パーティクル
 
-着弾の演出は、`GunnerController` の外に置きます。中に置くと、Check Window に警告が出ます。
+着弾の演出は、`GunnerController` の子階層には置かず、外に置きます。着弾音の音源を中に置くと、着弾のたびに移動して Check Window に警告が出ます。
 
-1. 一番上の階層に空の GameObject を作り、名前を `ImpactSound` にする。`FireSound` と同じ設定の AudioSource(Play On Awake を切り、Spatial Blend を 1 にする)と VRC Spatial Audio Source を付ける。
+1. 一番上の階層に空の GameObject を作り、名前を `ImpactSound` にする。`FireSound` と同じ設定の AudioSource(Play On Awake オフ、Spatial Blend 1)と VRC Spatial Audio Source を付ける。
 2. 一番上の階層に Particle System を作り、名前を `ImpactSparks` にする。次のように設定する。
    - 「ゲーム開始時に再生(Play On Awake)」と「ループ(Looping)」を切る。
+   - 「シミュレーション空間(Simulation Space)」を「ワールド(World)」にする。
    - 「開始時の生存期間(Start Lifetime)」を 0.3、「開始速度(Start Speed)」を 2、「開始サイズ(Start Size)」を 0.03 にする。「開始時の色(Start Color)」は好みの色にする。
    - Emission の Rate over Time を 0 にする。
 3. `Emitter` の GunnerEmitter の「着弾音の音源(Impact sound source)」に `ImpactSound` を入れる。
@@ -274,7 +278,7 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 
 ![ImpactSound の AudioSource](../img/ch10-02-inspector-impactsound-audiosource.png)
 
-![ImpactSparks の Particle System。開始時の生存期間 0.3、開始速度 2、開始サイズ 0.03](../img/ch10-03-inspector-impactsparks.png)
+![ImpactSparks の Particle System。開始時の生存期間 0.3、開始速度 2、開始サイズ 0.03、シミュレーション空間はワールド](../img/ch10-03-inspector-impactsparks.png)
 
 ![的に当たった瞬間の火花(着弾パーティクル)](../img/ch10-05-impact-spark.png)
 
@@ -291,7 +295,7 @@ GunnerPickupInput の「Pickup」と、GunnerHandController の「移動ロッ�
 ### Play しても撃てない
 
 - シーンに VRCWorld があるか確かめる(0 章)。
-- GunnerHandController の「射出口の番号(Emitter index)」が、撃ちたい射出口の番号か確かめる(9 章)。
+- GunnerHandController の「射出口の番号(Emitter index)」が、撃ちたい射出口の番号または -1 になっているか確かめる(9 章)。
 - Console にエラーが出ていないか確かめる。
 
 ### VR で撃てない
@@ -300,9 +304,8 @@ GunnerPickupInput の「撃てる手(Shooting hand)」を確かめます。初�
 
 ### Sync Method が Continuous と出る
 
-`Gun` に VRC Object Sync があるときは、これが正しい値です。変えません(3 章)。
+`Gun` に VRC Object Sync があるときは、`Gun` に付けたコンポーネント(GunnerPickupInput・GunnerHandController)でこれが正しい値になります。変えません(5 章)。
 
 ### 欄の一覧
 
 欄の一覧は、Gunner の README を見てください。
-

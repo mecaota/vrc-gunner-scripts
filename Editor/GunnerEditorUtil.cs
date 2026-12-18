@@ -14,12 +14,12 @@ using Object = UnityEngine.Object;
 
 namespace Mecaota.Gunner.EditorTools
 {
-    /// <summary>インスペクタと点検で共有する小さな補助。</summary>
+    /// <summary>インスペクターおよびバリデーションチェックで共有するエディターユーティリティ。</summary>
     public static class GunnerEditorUtil
     {
         /// <summary>
-        /// U# 部品をプロキシ経由で編集した後: プロキシ → backing の UdonBehaviour へ写し、プレハブのオーバーライドを記録する。
-        /// 逆向きには写さない。編集モードの backing は古い既定値を持っていることがあり、プロキシを消してしまうため。
+        /// UdonSharpBehaviour プロキシへの変更をバッキング UdonBehaviour へ反映し、Prefab オーバーライドとシーンの Dirty 状態を記録する。
+        /// 編集モード中のバッキング側は古い既定値を保持している場合があるため、逆方向の同期は行わない。
         /// </summary>
         public static void CommitProxy(UdonSharpBehaviour proxy)
         {
@@ -28,8 +28,8 @@ namespace Mecaota.Gunner.EditorTools
             if (backing != null)
             {
                 Undo.RecordObject(backing, "Gunner");
-                // 配列は先に裏側へ直接書く。こうすると CopyProxyToUdon は裏側の項目(書いた複製の配列)を写す先にするので、
-                // プログラムの既定のヒープの配列(GetRealProgram のキャッシュ)へは写さない
+                // CopyProxyToUdon より先に配列を publicVariables へ直接書き込み、
+                // 書き込み先がプログラム既定ヒープ (GetRealProgram キャッシュ) ではなくインスタンス側の複製配列になるようにする。
                 SyncBackingArrays(proxy, backing);
                 UdonSharpEditorUtility.CopyProxyToUdon(proxy, ProxySerializationPolicy.RootOnly);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(backing);
@@ -38,7 +38,7 @@ namespace Mecaota.Gunner.EditorTools
             if (proxy.gameObject.scene.IsValid()) EditorSceneManager.MarkSceneDirty(proxy.gameObject.scene);
         }
 
-        // 裏側へ直接書く値の配列の型(裏側の変数の型が C# の型と同じもの)
+        // バッキング側の変数型と C# 型が一致し、publicVariables へ直接書き込める値配列型
         static readonly Type[] ValueArrayTypes =
         {
             typeof(int[]), typeof(float[]), typeof(bool[]), typeof(string[]),
@@ -46,13 +46,9 @@ namespace Mecaota.Gunner.EditorTools
         };
 
         /// <summary>
-        /// プロキシの値の配列の欄(int・float・bool・string・ベクトル・色の配列)を、裏側の UdonBehaviour の変数と突き合わせ、
-        /// 裏側に変数が無い・中身が違う欄だけを裏側へ直接書く。書いた欄の数を返す。
-        /// 理由: U# の CopyProxyToUdon(ArraySerializer.Write)は、写す先の配列と長さが同じ時、その配列へ中身を写すだけで
-        /// 裏側の変数を書き直さない。裏側に変数が無い時の写す先は、プログラムの既定の値(ヒープ)の配列なので、裏側には何も残らない
-        /// (長さが違う・null の時は新しい配列を作って書くので残る)。実行時に効くのは裏側なので、ここで確実に書く。
-        /// CopyProxyToUdon より前に呼ぶ(前に呼べば、写す先が裏側の項目になり、既定のヒープの配列を書き換えない)。
-        /// 裏側からプロキシへは写さない(UpdateProxy・CopyUdonToProxy は使わない)。Undo は呼ぶ側の RecordObject に入る。
+        /// プロキシの値配列フィールドをバッキング UdonBehaviour の publicVariables へ同期し、更新件数を返す。
+        /// UdonSharp の CopyProxyToUdon (ArraySerializer.Write) は同長配列に対して既存配列へ要素を書き込むため、
+        /// publicVariables に変数が未登録だとプログラム既定ヒープを書き換えてしまう。本処理を先に呼んで複製配列を登録し、確実にインスタンス側へ保存させる。
         /// </summary>
         public static int SyncBackingArrays(UdonSharpBehaviour proxy, UdonBehaviour backing)
         {
@@ -65,11 +61,11 @@ namespace Mecaota.Gunner.EditorTools
                 foreach (var f in t.GetFields(Flags))
                 {
                     if (Array.IndexOf(ValueArrayTypes, f.FieldType) < 0) continue;
-                    // [System.NonSerialized] の印は 0x80(保存しない欄は裏側にも写らない)
+                    // FieldAttributes.NotSerialized (0x80) が付いた [System.NonSerialized] フィールドは対象外
                     if (f.IsStatic || f.IsInitOnly || ((int)f.Attributes & 0x80) != 0) continue;
                     if (!f.IsPublic && f.GetCustomAttribute<SerializeField>() == null) continue;
                     var value = f.GetValue(proxy) as Array;
-                    if (value == null) continue;   // null は CopyProxyToUdon が書く
+                    if (value == null) continue;   // null は後続の CopyProxyToUdon に任せる
                     if (vars.TryGetVariableValue(f.Name, out object now) && SameArray(now as Array, value)) continue;
                     var copy = (Array)value.Clone();
                     if (!vars.TrySetVariableValue(f.Name, copy))
@@ -95,7 +91,7 @@ namespace Mecaota.Gunner.EditorTools
             return true;
         }
 
-        /// <summary>U# 部品を SerializedObject で編集し、プロキシを確定する。</summary>
+        /// <summary>UdonSharpBehaviour を SerializedObject 経由で編集し、バッキング UdonBehaviour へ反映する。</summary>
         public static void Edit(UdonSharpBehaviour target, System.Action<SerializedObject> change)
         {
             if (target == null) return;
@@ -124,7 +120,7 @@ namespace Mecaota.Gunner.EditorTools
             return go;
         }
 
-        // ---------------- シリアライズされた配列 ----------------
+        // ---------------- SerializedProperty 配列操作 ----------------
 
         public static void Append(SerializedProperty array, Object value)
         {
@@ -149,15 +145,15 @@ namespace Mecaota.Gunner.EditorTools
 
         internal static void RemoveAt(SerializedProperty array, int index)
         {
-            // DeleteArrayElementAtIndex は null でないオブジェクトの枠だと1回目は中身を消すだけなので、先に消して1回で除く。
+            // ObjectReference 要素が非 null の場合、1 回目の DeleteArrayElementAtIndex は参照を null 化するのみのため、先に null を代入してから削除する。
             var e = array.GetArrayElementAtIndex(index);
             if (e.propertyType == SerializedPropertyType.ObjectReference) e.objectReferenceValue = null;
             array.DeleteArrayElementAtIndex(index);
         }
 
-        // ---------------- 粒子 ----------------
+        // ---------------- ParticleSystem ----------------
 
-        /// <summary>射出口の下の素朴な弾の粒子: World 空間、1発に1粒、短いトレイル。</summary>
+        /// <summary>射出口配下にデフォルト弾用 ParticleSystem を生成する (World 空間・1 発 1 粒・トレイル付き)。</summary>
         public static ParticleSystem CreateShotParticles(Transform emitter)
         {
             var go = CreateChild(emitter, "Shot");
@@ -169,8 +165,8 @@ namespace Mecaota.Gunner.EditorTools
             main.playOnAwake = false;
             main.loop = false;
             main.duration = 0.1f;
-            main.startLifetime = 1f;      // 寿命は rig が1発ごとに距離から決める
-            main.startSpeed = 25f;        // 速さは rig が shotSpeed から決める
+            main.startLifetime = 1f;      // 寿命は発射時に GunnerController が距離から設定する
+            main.startSpeed = 25f;        // 速度は発射時に GunnerController が shotSpeed から設定する
             main.startSize = 0.1f;
             main.gravityModifier = 0f;
             main.maxParticles = 64;
@@ -180,17 +176,17 @@ namespace Mecaota.Gunner.EditorTools
             emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 1) });
 
             var shape = ps.shape;
-            shape.enabled = false;        // +Z へまっすぐ
+            shape.enabled = false;        // +Z 方向へ直進
 
             var collision = ps.collision;
-            collision.collidesWith = ~((1 << 2) | (1 << 13));   // rig の当たるレイヤー(Ignore Raycast と Pickup を除く)。Collision を入れなくても使う
+            collision.collidesWith = ~((1 << 2) | (1 << 13));   // 当たり判定レイヤー (Ignore Raycast と Pickup を除外)。ParticleSystem の Collision が無効でも Raycast / SphereCast で参照する
 
             var trails = ps.trails;
             trails.enabled = true;
             trails.lifetime = 0.3f;
             trails.minVertexDistance = 0.02f;
             trails.sizeAffectsWidth = false;
-            trails.widthOverTrail = 0.08f;   // メートル。はっきり見える線
+            trails.widthOverTrail = 0.08f;   // トレイル幅 (m)
 
             var renderer = go.GetComponent<ParticleSystemRenderer>();
             var mat = DefaultParticleMaterial();
@@ -226,7 +222,7 @@ namespace Mecaota.Gunner.EditorTools
             EditorUtility.SetDirty(ps);
         }
 
-        // ---------------- シーン ----------------
+        // ---------------- シーン検索 ----------------
 
         public static List<T> FindInScenes<T>() where T : Component
         {
@@ -241,7 +237,7 @@ namespace Mecaota.Gunner.EditorTools
             return list;
         }
 
-        /// <summary>どれかの射出口の弾が layer に当たるか(パーティクルの Collision > Collides With)。</summary>
+        /// <summary>いずれかの射出口の shotParticle.collision.collidesWith に指定レイヤーが含まれるかを返す。</summary>
         public static bool HitsLayer(GunnerController rig, int layer) =>
             (rig.muzzles ?? new GunnerEmitter[0]).Any(m => m != null && m.shotParticle != null && (m.shotParticle.collision.collidesWith.value & (1 << layer)) != 0);
     }

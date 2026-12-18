@@ -8,22 +8,21 @@ using UnityEngine;
 namespace Mecaota.Gunner.EditorTools
 {
     /// <summary>
-    /// エディタ専用の文字列表(日本語 / 英語)。
-    /// 各パッケージは Editor/strings.tsv(列: key, ja, en)を持つ。ほかのパッケージは
-    /// <see cref="AddTable"/> で自分の表を足す。引けない時は 選んだ言語 → ja → キー の順に戻る。
-    /// [Tooltip] は使わない。ラベルと説明はすべて <see cref="Tr"/> を通して描く。
+    /// エディター専用のローカライズテーブル管理クラス (日本語 / 英語)。
+    /// 外部パッケージは <see cref="AddTable"/> で独自の strings.tsv (列: key, ja, en) を追加登録できる。
+    /// 指定言語で未定義の場合は ja → キー文字列の順にフォールバックする。インスペクターのラベルと説明は [Tooltip] ではなく <see cref="Tr"/> で描画する。
     /// </summary>
     public static class GunnerL10n
     {
         public const string Japanese = "ja";
         public const string English = "en";
-        const string PrefKey = "Mecaota.Gunner.Language"; // ""、"ja"、"en" のいずれか。空 = エディタに合わせる。
+        const string PrefKey = "Mecaota.Gunner.Language"; // "", "ja", "en" のいずれか。空文字はエディター言語に追従
         const string GunnerTableGuid = "a8c460bbc0ac4ae09789c3dfcacb83cd"; // Editor/strings.tsv
 
         static readonly List<string> tablePaths = new List<string>();
-        static Dictionary<string, string[]> table; // キー → { ja, en }
+        static Dictionary<string, string[]> table; // key -> { ja, en }
 
-        /// <summary>今の言語: 保存した選択、無ければエディタの言語(日本語 → ja、ほか → en)。</summary>
+        /// <summary>現在の表示言語。保存済み設定を優先し、未設定時はエディター言語 (日本語なら ja、それ以外は en) を返す。</summary>
         public static string Language
         {
             get
@@ -35,10 +34,10 @@ namespace Mecaota.Gunner.EditorTools
             set => EditorPrefs.SetString(PrefKey, value == Japanese || value == English ? value : "");
         }
 
-        /// <summary>保存した選択そのまま: ""(エディタに合わせる)、"ja"、"en"。</summary>
+        /// <summary>EditorPrefs に保存された生の選択値 ("" = エディター言語に合わせる / "ja" / "en")。</summary>
         public static string SavedChoice => EditorPrefs.GetString(PrefKey, "");
 
-        /// <summary>インスペクタと点検ウィンドウの下に出す言語の選択(エディタに合わせる / 日本語 / English)。</summary>
+        /// <summary>インスペクターおよびチェックウィンドウ下部に言語選択ポップアップを描画する。</summary>
         public static void DrawLanguagePopup()
         {
             string saved = SavedChoice;
@@ -50,7 +49,7 @@ namespace Mecaota.Gunner.EditorTools
             InternalEditorUtility.RepaintAllViews();
         }
 
-        /// <summary>ほかのパッケージの strings.tsv(アセットのパス)を登録する。後の表が前のキーを上書きする。</summary>
+        /// <summary>外部パッケージの strings.tsv アセットパスを追加登録する。重複キーは後から登録したテーブルで上書きする。</summary>
         public static void AddTable(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath) || tablePaths.Contains(assetPath)) return;
@@ -58,7 +57,7 @@ namespace Mecaota.Gunner.EditorTools
             table = null;
         }
 
-        /// <summary>今の言語でのキーの文。</summary>
+        /// <summary>現在の言語に対応する翻訳文字列を返す。</summary>
         public static string Tr(string key) => Tr(key, Language);
 
         public static string Tr(string key, string language)
@@ -68,10 +67,10 @@ namespace Mecaota.Gunner.EditorTools
             return key;
         }
 
-        /// <summary>指定の言語でキーに文があれば true(戻りなし)。点検用。</summary>
+        /// <summary>指定言語のキー有無を確認する (フォールバックなし。検証用)。</summary>
         public static bool Has(string key, string language) => TryGet(key, language, out _);
 
-        /// <summary>説明(キー + ".tip")付きのラベル。キーに説明が無ければ説明は空。</summary>
+        /// <summary>ツールチップ (&lt;key&gt;.tip) 付きの GUIContent を返す。未定義の場合はツールチップを空文字にする。</summary>
         public static GUIContent Content(string key)
         {
             string tip = Tr(key + ".tip");
@@ -100,10 +99,10 @@ namespace Mecaota.Gunner.EditorTools
         static void Load(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath)) return;
-            string fullPath = Path.GetFullPath(assetPath); // "Packages/<id>/..." を実際のフォルダに解決する
+            string fullPath = Path.GetFullPath(assetPath); // "Packages/<id>/..." 形式の仮想パスを物理パスへ解決する
             if (!File.Exists(fullPath)) return;
             string[] lines = File.ReadAllLines(fullPath, Encoding.UTF8);
-            for (int i = 1; i < lines.Length; i++) // 0行目は見出し
+            for (int i = 1; i < lines.Length; i++) // 0 行目はヘッダ行のためスキップ
             {
                 if (lines[i].Length == 0 || lines[i][0] == '#') continue;
                 string[] cols = lines[i].Split('\t');

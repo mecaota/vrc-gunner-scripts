@@ -3,8 +3,8 @@ using NUnit.Framework;
 
 namespace Mecaota.Gunner.Tests
 {
-    // 狙いと連動の式の純計算のモデル(Models)。式は GunnerController.cs の写しで、Unity の外でも Tools~/verify/build.sh が同じものを
-    // 動かす。式を変えたら、モデルも同じように直す。結果の最後の行が「全部 OK」なら合格。
+    // 照準・ボーン連動ロジックの Unity 非依存の数理モデル (Models) を検証する EditMode テスト群。
+    // 各モデルクラスは GunnerController.cs の計算式に対応しており、Tools~/verify/build.sh からも直接実行される。最終行が「全部 OK」であれば合格。
     public class ModelTests
     {
         static void Pass(string report)

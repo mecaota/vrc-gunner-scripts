@@ -60,7 +60,7 @@ rig 自身は `payload` の値を解釈しません。意味付けはレシー�
 VR やデスクトップでオブジェクトを手に取り、トリガーで rig を撃つためのコンポーネントです。`GunnerPickupInput` と組にして使います。
 
 - **照準点** — `GunnerPickupInput` の Transform 正面方向へ、対象射出口の `maxRange`(1 m 以上)だけ離れた点を狙います。`emitter = -1` のときは射出口 0 の `maxRange` を参照します。
-- **`emitter = -1` のとき** — `useEmitters`(0 なら全射出口)に含まれる射出口をまとめて制御します。`Single` の射出口は `_FireWith(-1, payload)` で即座に一斉発射し、`Stream` の射出口は `_StartStreamWith(payload)` で連射を開始します。`Stream` 側に `preFireClip` がある場合は `_AnimFire` を待ちます。
+- **`emitter = -1` のとき** — `useEmitters`(0 なら既存マスクを維持。初期状態では全射出口)に含まれる射出口をまとめて制御します。このコンポーネントがマスクを設定した場合(`useEmitters != 0` または `emitter >= 0`)のみ、所持終了時に全射出口(`-1`)へ戻します。`Single` の射出口は `_FireWith(-1, payload)` で即座に一斉発射し、`Stream` の射出口は `_StartStreamWith(payload)` で連射を開始します。`Stream` 側に `preFireClip` がある場合は `_AnimFire` を待ちます。
 - **`emitter >= 0` のとき** — `useEmitters` を無視し、その番号の射出口だけを狙って撃ちます。`Single` は `_FireWith(emitter, payload)`、`Stream` は `_StartStreamWith(payload)` を呼び、どちらも `preFireClip` があれば `_AnimFire` を待ちます。
 - **連射の当たりタイミング(`collideMode`)** — `Always` は常時当たりを記録します。`After release` はトリガーを放してから `releaseWindow` 秒以内、かつ飛翔中パーティクルが残っている間だけ `streamHitInterval` ごとに当たります。`followBone` をオンにすると所持中だけボーン連動を有効にし、オーナー権を先に取得します。
 

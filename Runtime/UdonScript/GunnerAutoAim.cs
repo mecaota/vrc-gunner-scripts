@@ -71,7 +71,7 @@ namespace Mecaota.Gunner
         {
             // preFireClip の再生完了までは照準を維持する。
             if (rig._IsPreFiring()) return;
-            // 発射予定の 1〜2 tick 前から照準を開始し、interval 到達で発射する(フレームずれ対策で 2 tick 分の余裕を取る)。それ以外は初期向きへ戻す。
+            // 発射予定の 1〜2 tick 前から照準を開始し、fireInterval 到達で発射する(フレームずれ対策で 2 tick 分の余裕を取る)。それ以外は初期向きへ戻す。
             float waited = now - lastFireAt;
             int e = -1;
             Vector3 point = Vector3.zero;

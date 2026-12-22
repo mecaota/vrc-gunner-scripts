@@ -15,15 +15,15 @@ namespace Mecaota.Gunner
         public GunnerPickupInput input;
         public GunnerMoveHold hold;               // 任意: 所持中にプレイヤーを固定したい場合に指定
 
-        public int emitter = -1;                  // -1 = 全射出口。0 以上なら所持中の照準・発射をその射出口のみに限定(useEmitters より優先)
+        public int emitter = -1;                  // -1 = 単一射出口に限定しない(useEmitters または rig の既存マスクを使用)。0 以上なら所持中の照準・発射をその射出口のみに限定(useEmitters より優先)
         public int payload;                       // rig へ渡す整数 payload。解釈はレシーバー側で行う
         // CollideAfterRelease: トリガー押下中の連射は素通りし、放した後に残った粒子が streamHitInterval ごとに当たる。
         public int collideMode = CollideAlways;
         public float releaseWindow = 3f;          // CollideAfterRelease: トリガーを放した後に当たり判定を残す最大秒数
         public bool followBone;                   // 所持中のみ rig のボーン連動を有効にする(終了時に元へ戻す)
         public bool resetAimOnEnd = true;
-        // 所持中に rig へ設定する照準対象マスク(ビット i = 射出口 i、rig._SetAimEmitters)。0 = 変更せず全射出口を使用。
-        // 所持終了時に -1(全射出口)へ戻す。
+        // 所持中に rig へ設定する照準対象マスク(ビット i = 射出口 i、rig._SetAimEmitters)。0 = 既存マスクを維持(初期状態では全射出口)。
+        // このコンポーネントがマスクを設定した場合のみ、所持終了時に -1(全射出口)へ戻す。
         public int useEmitters;
 
         private bool active;

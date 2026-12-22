@@ -6,17 +6,17 @@ using Object = UnityEngine.Object;
 
 namespace Mecaota.Gunner.EditorTools
 {
-    /// <summary>Error = 動かない。Warning = 見た目や負荷がずれるおそれがある。</summary>
+    /// <summary>チェック結果の重要度。Error = 動作不能、Warning = 意図しない挙動や負荷増加のおそれ。</summary>
     public enum GunnerCheckLevel { Warning, Error }
 
-    /// <summary>点検の1行: アイコン、文字列表の短い文、任意の直し方。</summary>
+    /// <summary>バリデーションチェック 1 件の結果。重要度、ローカライズテーブル (strings.tsv) のキー、対象オブジェクト、任意の自動修正処理を持つ。</summary>
     public sealed class GunnerCheck
     {
         public GunnerCheckLevel level;
-        public string key;          // 文字列表のキー。文中の "{0}" は arg に置き換える
+        public string key;          // ローカライズテーブル (strings.tsv) のキー。文中の "{0}" は arg で置換する
         public string arg;
-        public Object target;       // 点検ウィンドウで行をクリックした時に選ぶもの
-        public Action fix;          // null = 直すボタンを出さない
+        public Object target;       // チェックウィンドウで行をクリックした際に選択する対象
+        public Action fix;          // null の場合は自動修正ボタンを表示しない
 
         public GunnerCheck(GunnerCheckLevel level, string key, Object target, Action fix = null, string arg = null)
         {
@@ -34,8 +34,8 @@ namespace Mecaota.Gunner.EditorTools
     }
 
     /// <summary>
-    /// 部品の点検を足す。ほかのパッケージはこれを実装し、[InitializeOnLoad] の static コンストラクタから
-    /// <see cref="GunnerChecks.Register"/> を呼ぶ。知らない部品は無視する。
+    /// コンポーネントのバリデーションチェックを提供するインターフェース。
+    /// 外部パッケージでは実装クラスの [InitializeOnLoad] 静的コンストラクタから <see cref="GunnerChecks.Register"/> を呼び出し、対象外コンポーネントは無視する。
     /// </summary>
     public interface IGunnerCheckProvider
     {
@@ -65,7 +65,7 @@ namespace Mecaota.Gunner.EditorTools
             return list;
         }
 
-        /// <summary>行を描く。true = 直しを実行した(呼び出し側はこのフレームの描画をやめる)。</summary>
+        /// <summary>チェック結果の行を描画する。自動修正を実行した場合は true を返す (呼び出し元は当フレームの描画を中断する)。</summary>
         public static bool DrawRows(List<GunnerCheck> checks, bool selectOnClick = false)
         {
             if (errorIcon == null)

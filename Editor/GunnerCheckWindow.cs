@@ -6,8 +6,8 @@ using UnityEngine;
 namespace Mecaota.Gunner.EditorTools
 {
     /// <summary>
-    /// 開いているシーンの全 U# 部品の点検を1つの一覧にまとめる。行をクリックするとそのオブジェクトを選ぶ。ほかのパッケージの部品も、
-    /// <see cref="IGunnerCheckProvider"/> を登録すればここに出る。
+    /// シーン内の全 UdonSharpBehaviour に対するチェック結果を一覧表示するエディターウィンドウ。
+    /// 行クリックで対象オブジェクトを選択し、外部パッケージも <see cref="IGunnerCheckProvider"/> の登録で結果を追加できる。
     /// </summary>
     public class GunnerCheckWindow : EditorWindow
     {

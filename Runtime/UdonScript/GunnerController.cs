@@ -5,7 +5,7 @@ using VRC.Udon.Common;
 
 namespace Mecaota.Gunner
 {
-    // 本体: 設定、同期する着弾の記録、射撃、当たり判定、単発、狙い、ボーンの連動、毎フレームの順番。
+    // 本体: 設定、ヒット同期、射撃、当たり判定、飛翔制御、照準・ボーン連動、毎フレーム更新。
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class GunnerController : UdonSharpBehaviour
     {
@@ -18,22 +18,22 @@ namespace Mecaota.Gunner
         public const int FireSingle = 0;
         public const int FireStream = 1;
         public const int AimNone = 0;
-        public const int AimTarget = 2;      // 1 と 3 は空き番(旧 AimDirection、AimAngles)。同期する値なので番号は詰めない
+        public const int AimTarget = 2;      // 1 と 3 は削除済み旧定数の欠番。同期値のため番号は詰めない
         public const int MaxEmitters = 16;
 
         /// <summary>
-        /// 同期する記録の輪の長さ。どのビルドでも同じ(PC と Android で合っていないと、輪の読み方が
-        /// 変わってしまう)。maxHits は、端末が使う新しい記録の数を絞るだけ。
+        /// 同期リングバッファの長さ。ビルド間で統一する必要があり、PC と Android で一致させる。
+        /// maxHits はローカルで保持する最新ヒット件数のみを制限する。
         /// </summary>
         public const int SyncSlots = 16;
 
         /// <summary>
-        /// 記録に入れられる的の番号の最大(16ビット)。playerId がこれを超えるプレイヤー(とても長く続いた
-        /// インスタンスだけ)はプレイヤーへの着弾として記録せず、弾は後ろにあるものへ抜ける。
+        /// 同期記録に格納できるターゲット識別子の上限(16 bit)。playerId がこれを超えたプレイヤーは
+        /// プレイヤーヒットとして記録せず、背景など後ろのコライダーへ貫通させる。
         /// </summary>
         public const int MaxTargetIndex = 0xFFFF;
 
-        // hMeta の並び(31ビット。符号ビットは使わないので値が負にならない)。
+        // hMeta のビット配置(31 bit。符号ビット不使用のため非負)。
         private const int EmitterShift = 0;
         private const int EmitterMask = 0xF;
         private const int KindShift = 4;
@@ -45,64 +45,64 @@ namespace Mecaota.Gunner
         private const int IndexMask = 0xFFFF;
         private const int InstantBit = 1 << 30;
 
-        // hWriter の並び: 記録を書いた人(playerId の下位12ビット)と時刻(サーバー時刻を16 ms 刻み、19ビット。
-        // 約2.3時間で一周する)。同じ seq の2つの記録や、遅れて入った人にとっての新しい記録と古い記録を見分ける。
+        // hWriter のビット配置: 記録者(playerId 下位 12 bit)とサーバー時刻(16 ms 単位、19 bit、約 2.3 時間で一周)。
+        // 同一 seq の競合や、Late Joiner における新規・既存記録の判別に使う。
         private const int TickShift = 4;
         private const int TickMask = 0x7FFFF;
         private const int TickMs = 16;
         private const int WriterIdShift = 19;
         private const int WriterIdMask = 0xFFF;
-        private const int JoinMarginMs = 1000;  // 入った時刻よりこれだけ古い記録までは、その場で見たものとして扱う
+        private const int JoinMarginMs = 1000;  // 参加時刻よりこの時間以内の古い記録はリアルタイムヒットとみなす
 
         private const int PlayerLayers = (1 << 9) | (1 << 10);
         private const int CastBuffer = 32;
-        private const float PreFireSlack = 0.1f;    // 撃つ前のクリップの長さに足す秒数。Animator が状態に入るのが数フレーム遅れても、合図を逃さない
-        private const float SendInterval = 0.2f;   // 間引いて送るもの(連射の着弾、狙い)は1秒に5回まで
-        private const float AimSyncTan = 0.0087f; // tan 0.5 度。狙う点が rig からの距離のこの割合を超えて動いたら送る
-        private const float BodyRadiusMin = 0.08f;  // メートル。小さいアバターにも当たるように
-        private const float BodyRadiusMax = 0.5f;   // メートル。大きいアバターが近くの弾を全部吸い込まないように
+        private const float PreFireSlack = 0.1f;    // preFireClip 長への加算秒数。Animator の遷移遅延で _AnimFire を取りこぼさないための余裕
+        private const float SendInterval = 0.2f;   // 連射ヒットと照準の送信間隔(最大 5 Hz)
+        private const float AimSyncTan = 0.0087f; // tan 0.5°。照準点が rig からの距離のこの割合を超えて動いたら同期する
+        private const float BodyRadiusMin = 0.08f;  // メートル。小柄なアバターにも当てる下限
+        private const float BodyRadiusMax = 0.5f;   // メートル。巨大アバターが周囲の弾を過度に吸わない上限
         private const float ImpactProbe = 0.3f;     // メートル
-        private const float ImpactLift = 0.02f;     // メートル。面の中で弾けないように
-        // 暴れ止め: 休みの向きから上下にこの角度(度)を超える狙いでは、左右の角度を前の値のまま保つ。
-        // 狙える角度がこれ以下の射出口では起きないので、既定の rig(60 度)は今までと同じ。
+        private const float ImpactLift = 0.02f;     // メートル。着弾パーティクルが面に埋まらないオフセット
+        // 真上/真下付近のヨー反転防止(ジンバルガード): 初期向きから上下にこの角度(度)を超えるとヨーを直前値に固定する。
+        // 可動域がこれ以下の射出口(既定 60°)では発動しない。
         private const float FlipPitch = 80f;
-        // boneMaxSpeeds を使う時、追従の速さが 0 から上限に届くまでの時間(秒)。加速の上限 = 上限 / BoneRampTime。
+        // boneMaxSpeeds 使用時、追従速度が 0 から上限に達するまでの時間(秒)。最大加速度 = 上限 / BoneRampTime。
         private const float BoneRampTime = 0.25f;
-        // boneMaxSpeeds を使う時、目標にこの角度(度)より近く、速さも小さければ、目標に合わせて止める。
+        // boneMaxSpeeds 使用時、目標角度との差と速度が十分小さければ目標へピタリと止める閾値(度)。
         private const float SettleAngle = 0.01f;
-        // boneMaxSpeeds を使う時、1フレームの計算に使う時間の上限(秒)。処理落ちで行き過ぎないように。
+        // boneMaxSpeeds 使用時、1 フレームのステップ時間上限(秒)。フレーム落ち時のオーバーシュート防止。
         private const float BoneStepMax = 0.1f;
-        private const int CatchUpMax = 3;        // 引っかかりの後、1フレームに出す連射の粒子の数の上限(まとめて出さない)
+        private const int CatchUpMax = 3;        // スパイク後の 1 フレームあたり連射粒子生成数の上限
 
         // ---------------- セットアップ(エディタが書く) ----------------
 
-        public GunnerEmitter[] muzzles;           // 並びが射出口の番号(同期する記録と GunnerPre<番号> が使う)
-        public Transform[] movers;                // 動くオブジェクト: これ(または子)への着弾はそれに付いていく
-        public GunnerHitReceiver[] receivers;    // 着弾を知らされる全員。実行中は _Register で増える
+        public GunnerEmitter[] muzzles;           // 並び順が射出口番号(同期記録と GunnerPre<n> が参照)
+        public Transform[] movers;                // 追従対象の動くオブジェクト(自身または子への着弾が追従)
+        public GunnerHitReceiver[] receivers;    // イベント通知先のレシーバー一覧。実行中は _Register で追加
 
-        public int maxHits = 16;                  // この端末が使う記録の数(1..SyncSlots)。Android では下げる。同期は16のまま
-        // 当たるレイヤーは射出口のパーティクルの Collision > Collides With(Collision を切っていても読む)。プレイヤーには常に当たる(持ち主も)
-        public float playerRadius = 0.12f;        // 体の半径。的の目の高さに対する割合
-        public bool recheckOnImpact = true;       // ぶつかった瞬間に、撃たれた本人の端末で体に触れているかを確かめ直す
-        public float recheckSlack = 0.1f;         // 確かめ直しで体の半径に足す余裕(メートル)。手足をかすめた弾が外れないように(0.1 は測って決めた値ではない。動いていないのに外れるなら増やし、避けたのに当たるなら減らす)
-        public bool boneFollow;                   // 初期値。BoneFollowOn / Off で変えると同期する
-        public Animator fireAnimator;             // 任意: 撃つ前のアニメ。空 = すぐ撃つ。中身はエディターの「Animator にそろえる」で作る
+        public int maxHits = 16;                  // ローカルで保持する履歴件数(1..SyncSlots)。同期配列長は 16 固定
+        // ヒット対象レイヤーは射出口パーティクルの Collision > Collides With(Collision 無効時も参照)。プレイヤーにはオーナー含め常に当たる
+        public float playerRadius = 0.12f;        // 体の半径(ターゲットの目の高さに対する割合)
+        public bool recheckOnImpact = true;       // 単発着弾時、撃たれた本人の端末で体との交差を再判定する
+        public float recheckSlack = 0.1f;         // 再判定時に体の半径へ加える余裕(m)。静止中にかすめた弾の外れ防止用
+        public bool boneFollow;                   // ボーン連動の初期値。BoneFollowOn / Off で動的に変更・同期
+        public Animator fireAnimator;             // 任意: preFireClip 再生用 Animator。空なら即発射(Sync Animator で構築)
 
-        // ---------------- 射出口ごとの値(_LoadMuzzles が muzzles から写す) ----------------
+        // ---------------- 射出口ごとの設定値(_LoadMuzzles でコピー) ----------------
 
-        // 毎フレーム読む値を、ほかの Behaviour の欄の読み出しにしないため、配列に写して使う。
-        [System.NonSerialized] public Transform[] emitters;         // GunnerAutoAim も読む
+        // 毎フレーム他の Behaviour フィールドを参照しないよう、内部配列へキャッシュする。
+        [System.NonSerialized] public Transform[] emitters;         // GunnerAutoAim からも参照
         private ParticleSystem[] shotParticles;
         private Transform[][] turns;
         private float[][] turnLimits;
         private int[] fireModes;
-        // 連動ごとに、ボーンをつかんだ時の先頭の射出口(linkLead)の値を使う。
+        // リンク単位で、ボーンを動かしている先頭射出口(linkLead)の値を使う。
         private float[] boneStrengths;
         private float[] boneSmooths;
         private float[] boneMinSpeeds;
-        // 0 より大きい時は、速さをこの上限で切り、速さの変わり方も BoneRampTime 秒で 0 から上限に届く割合までにする。
+        // 0 より大きいとき、角速度を上限でクランプし加速度も BoneRampTime 秒で上限に達するまでに制限する。
         private float[] boneMaxSpeeds;
-        // 同期は持たず、各端末が発射と着弾の知らせ(NotifyFire / NotifyHit)から鳴らす。
+        // 同期せず、各端末が NotifyFire / NotifyHit を受けてローカル再生する。
         private AudioSource[] fireSources;
         private AudioSource[] impactSources;
         private AudioClip[] fireClips;
@@ -120,50 +120,50 @@ namespace Mecaota.Gunner
 
         // ---------------- 同期(Manual) ----------------
 
-        [UdonSynced] private int hSeq;                         // これまでに書いた記録の数。seq q の枠 = (q - 1) % SyncSlots
+        [UdonSynced] private int hSeq;                         // 累計記録数。seq q に対応するスロットは (q - 1) % SyncSlots
         [UdonSynced] private int[] hMeta = new int[0];
         [UdonSynced] private int[] hPayload = new int[0];
-        [UdonSynced] private Vector3[] hLocal = new Vector3[0]; // ワールドの点、または的の座標系での点
-        [UdonSynced] private int[] hWriter = new int[0];       // 書いた人と書いた時刻(上の hWriter の並び)
-        [UdonSynced] private int[] mSeq = new int[0];          // 射出口ごと: 外れた弾の数
-        [UdonSynced] private Vector3[] mDir = new Vector3[0];  // 射出口ごと: 最後に外れた弾の向き
-        [UdonSynced] private int mPayload;                     // 最後に外れた弾の payload(全射出口で1つ)
+        [UdonSynced] private Vector3[] hLocal = new Vector3[0]; // ワールド座標、またはターゲットのローカル座標
+        [UdonSynced] private int[] hWriter = new int[0];       // 記録者とサーバー時刻(ビット構成は定数定義を参照)
+        [UdonSynced] private int[] mSeq = new int[0];          // 射出口ごとのミス弾数
+        [UdonSynced] private Vector3[] mDir = new Vector3[0];  // 射出口ごとの最新ミス弾の方向
+        [UdonSynced] private int mPayload;                     // 最新ミス弾の payload(全射出口で共有)
         [UdonSynced] private int stopSeq;
         [UdonSynced] private bool streamOn;
         [UdonSynced] private int streamPayload;
         [UdonSynced] private byte aimSyncMode;
         [UdonSynced] private Vector3 aimSync;
-        [UdonSynced] private ushort aimEmitSync;               // 狙う射出口の組(ビット i = 射出口 i)。0 = 全部。狙いと一緒に送る
-        [UdonSynced] private byte boneMode;                    // 0 = boneFollow の設定どおり、1 = off、2 = on
+        [UdonSynced] private ushort aimEmitSync;               // 照準対象マスク(ビット i = 射出口 i、0 = 全体)。照準と一緒に同期
+        [UdonSynced] private byte boneMode;                    // 0 = boneFollow 初期値のまま、1 = off、2 = on
 
-        // ---------------- 受け手が読む(今の着弾) ----------------
+        // ---------------- レシーバー用(現在のヒット情報) ----------------
 
         [System.NonSerialized] public int hitSlot = -1;
         [System.NonSerialized] public int hitSeq;
         [System.NonSerialized] public int hitEmitter = -1;
         [System.NonSerialized] public int hitKind;
-        [System.NonSerialized] public int hitIndex = -1;       // 動くオブジェクトの番号、または playerId
-        [System.NonSerialized] public int hitBone = -1;        // HumanBodyBones の int。-1 = プレイヤーの根元
+        [System.NonSerialized] public int hitIndex = -1;       // movers インデックスまたは playerId
+        [System.NonSerialized] public int hitBone = -1;        // HumanBodyBones の int。-1 = プレイヤー根元
         [System.NonSerialized] public Vector3 hitLocal;
         [System.NonSerialized] public Vector3 hitPoint;
         [System.NonSerialized] public float hitDistance;
         [System.NonSerialized] public int hitPayload;
         [System.NonSerialized] public bool hitReplay;
         [System.NonSerialized] public bool hitStream;
-        // 今は的が見つからない時(プレイヤーが抜けた、動くオブジェクトが無い)は false。その時の hitPoint は最後に見たワールドの点、
-        // この端末が一度も見ていなければ Vector3.zero。
+        // ターゲット解決不可(プレイヤー退出、movers 不在)時は false。その場合 hitPoint は最後に解決できたワールド座標、
+        // 一度も解決していなければ Vector3.zero。
         [System.NonSerialized] public bool hitResolved;
 
-        // ---------------- 受け手が読む(_OnFire の中身) ----------------
+        // ---------------- レシーバー用(_OnFire の情報) ----------------
 
-        [System.NonSerialized] public int fireEmitter = -1;    // 連射の開始は -1(全部の射出口)
-        [System.NonSerialized] public bool fireStream;         // 連射の開始なら真
-        [System.NonSerialized] public bool fireReplay;         // 入室時に既に続いていた連射なら真。今撃たれたのではないので音は鳴らさない
-        // その弾の payload。当たった弾は記録の値、外れた弾は撃った時の値、連射は連射の値。
-        // 外れた弾の値は rig に1つしか同期しないので、送る前に別の値で撃ち直すと、ほかの端末では後の値になる。
+        [System.NonSerialized] public int fireEmitter = -1;    // 連射開始時は -1(対象射出口全体)
+        [System.NonSerialized] public bool fireStream;         // 連射開始なら true
+        [System.NonSerialized] public bool fireReplay;         // 入室時から継続中の連射なら true(発射音を鳴らさない判定に使う)
+        // 発射時の payload。ヒット弾は記録値、ミス弾は発射値、連射は連射値。
+        // ミス弾の payload は rig に 1 つだけ同期するため、送信前に別値で撃ち直すと他端末では後の値になる。
         [System.NonSerialized] public int firePayload;
 
-        // 枠ごと。_OnGunnerLateStep の前に埋める(受け手が欲しがる時だけ)。Init の後は作り直さない。
+        // スロットごと。wantsLateStep レシーバーが存在するときのみ _OnGunnerLateStep 前に更新(Init 後は再確保しない)。
         [System.NonSerialized] public Vector3[] hitStart;
         [System.NonSerialized] public Vector3[] hitWorld;
         [System.NonSerialized] public bool[] hitLive;
@@ -174,40 +174,40 @@ namespace Mecaota.Gunner
         private bool baselined;
         private int slots;
         private int emitterCount;
-        [System.NonSerialized] public int streamMask;  // 撃ち方が連射の射出口(ビット i = 射出口 i)
-        private int preEmitter = -1;    // 持ち主: 撃つ前のクリップを流している射出口。-1 = 流していない
+        [System.NonSerialized] public int streamMask;  // fireMode が Stream の射出口マスク(ビット i = 射出口 i)
+        private int preEmitter = -1;    // オーナー: preFireClip 再生中の射出口番号(-1 = 再生なし)
         private int prePayload;
         private float preUntil;
-        private int used;               // maxHits を範囲に収めたもの: この端末が持つ新しい記録の数
-        private int headSeq;            // ここで知っている最新の seq: 最後に受け取った hSeq、またはこの端末が最後に書いたもの
-        private int sentSeq;            // この端末が実際に最後にシリアライズした hSeq(そこまでの記録は送り済み)
-        private int pendingSeq;         // OnPreSerialization で取った hSeq
-        private int joinMs;             // この端末の rig が始まったサーバー時刻(遅れて入った人の区切り)
+        private int used;               // クランプ後の maxHits(ローカルで保持する最新記録数)
+        private int headSeq;            // ローカルで認識している最新 seq(最後に受信した hSeq またはローカル書き込み値)
+        private int sentSeq;            // シリアライズ完了済みの最新 hSeq
+        private int pendingSeq;         // OnPreSerialization 時点で控えた hSeq
+        private int joinMs;             // この端末の初期化時サーバー時刻(Late Joiner 判定基準)
         private int seenStop;
         private int[] seenMiss;
-        // 枠ごとに、この端末が持つ記録の自分用の写し: 古い記録を手放す時には同期の配列に次の記録が入っていることがあり、
-        // 受け手には古い記録の値を聞かせる必要がある。
+        // スロットごとのローカルキャッシュ: スロット破棄時は同期配列側が既に次の記録へ上書きされている場合があり、
+        // _OnHitGone 通知時にレシーバーへ破棄前の値を渡すために保持する。
         private int[] slotSeq;          // 0 = 空
         private int[] kMeta;
         private int[] kPayload;
         private Vector3[] kLocal;
-        private Vector3[] kWorld;       // その記録で最後に見たワールドの点
-        private Vector3[] launchWorld;  // 単発を撃ち出した時に見たワールドの点(着弾時の再判定に使う)
+        private Vector3[] kWorld;       // このスロットで最後に解決できたワールド座標
+        private Vector3[] launchWorld;  // 単発を Launch(s) した時点で解決されたワールド座標(recheckOnImpact で使用)
         private int[] kWriter;
-        private float[] arriveAt;       // 0 未満 = 待ちなし
+        private float[] arriveAt;       // 0 未満 = 到達待ちなし
         private bool[] arrived;
-        private bool[] slotDropped;     // 着弾時の再判定で外れた枠(受け手に _OnHit を送っていない)
+        private bool[] slotDropped;     // recheckOnImpact により破棄されたスロット(_OnHit 未送信)
         private bool[] slotReplay;
-        private bool[] flightOn;        // 射出口ごと: 飛んでいる単発の弾。その間は連射が粒子を使わない
+        private bool[] flightOn;        // 射出口ごと: 単発の飛翔中は連射パーティクルを出さない
         private float[] flightStart;
         private float[] flightLength;
-        private int[] flightSlot;       // -1 = 外れ
+        private int[] flightSlot;       // -1 = ミス弾
 
         private int aimMode;
         private Vector3 aimVector;
-        private int aimEmitters;        // この端末の狙う射出口の組(_SetAimEmitters で決める)。0 = 全部
-        private float[] aimHoldYaw;     // 射出口ごと: 暴れ止めで保つ左右の角度(狙える角度が FlipPitch を超える射出口だけ使う)
-        // 連射: 射出口ごとの粒子の経路の輪(cap 個ずつ)。持ち主はここから当たる所を見つける。
+        private int aimEmitters;        // ローカルの照準対象マスク(_SetAimEmitters で設定)。0 = 全射出口
+        private float[] aimHoldYaw;     // 射出口ごと: ジンバルガードで保持中のヨー角(可動域が FlipPitch 超の射出口で使用)
+        // 連射: 射出口ごとの粒子経路リングバッファ(各 cap 個)。オーナーがヒット判定に使用。
         private int cap;
         private bool[] streamActive;
         private float[] nextEmitAt;
@@ -224,43 +224,43 @@ namespace Mecaota.Gunner
         private bool streamWas;
         private bool collideOn = true;
         private int collideMask;
-        private bool dirty;             // 持ち主: 記録が変わったがまだ送っていない
-        private bool aimPending;        // 持ち主: 狙いが変わったがまだ送っていない
+        private bool dirty;             // オーナー: 未送信のヒット記録変更あり
+        private bool aimPending;        // オーナー: 未送信の照準変更あり
         private float nextSendAt;
 
         private GunnerHitReceiver[] lateReceivers = new GunnerHitReceiver[0];
 
-        private Transform[] restRef;    // 射出口ごと: 休みの回転の基準になる座標系
+        private Transform[] restRef;    // 射出口ごと: 初期向き算出の基準 Transform
         private Quaternion[] restRel;
-        private Quaternion[] restLocal; // Init で1回だけ取る。狙った後の姿勢からは取らない
-        private int[] linkOf;           // 射出口ごと: 連動の番号。-1 = なし
-        private Transform[] links;      // 連動ごと: 先頭のボーン
+        private Quaternion[] restLocal; // Init 時に 1 回だけ取得(照準前の初期ローカル回転)
+        private int[] linkOf;           // 射出口ごと: ボーンリンク番号(-1 = 連動なし)
+        private Transform[] links;      // リンクごと: 先端ボーン
         private int[] linkLead;
         private bool[] linkHeld;
-        // 連動ごとの鎖(追加のボーンを上から順に、最後が先頭のボーン)。chain* は全部の連動の鎖を続けて並べた配列。
+        // リンクごとのボーンチェーン(上位から順、末尾が先端ボーン)。chain* は全リンク分を連結した配列。
         private int[] linkChainStart;
         private int[] linkChainCount;
         private Transform[] chainBone;
-        private Quaternion[] chainBase;     // ボーンの休みのローカル回転(Animator が書いたら取り直す)
+        private Quaternion[] chainBase;     // ボーンの初期ローカル回転(Animator 更新があれば再取得)
         private Quaternion[] chainWritten;
-        private Quaternion[] chainRel;      // ボーンから見た、先端のボーンの休みの座標系(起動時に1回)。先頭の射出口は掛ける時に選ぶ
-        // 連動ごとの、鎖のいちばん上のボーンから先頭のボーンまでの道(間の動かないボーンも含む)。休みの座標系を作るのに使う。
+        private Quaternion[] chainRel;      // 各ボーンから見た先端ボーンの初期相対回転(初期化時 1 回)。先頭射出口の回転を掛ける際に適用
+        // リンクごとの最上位チェーンボーン〜先端ボーンまでのパス(中間ボーン含む)。初期姿勢復元に使用。
         private int[] linkPathStart;
         private int[] linkPathCount;
         private Transform[] pathBone;
-        private int[] pathChain;            // chain* の番号。-1 = 鎖に入っていない間のボーン
+        private int[] pathChain;            // chain* インデックス(-1 = 非リンク中間ボーン)
         private const int MaxAncestors = 64;
         private float[] followYaw;
         private float[] followPitch;
-        // 連動ごと: boneMaxSpeeds を使う時の追従の速度(2つの値の1秒あたりの変化)。
+        // リンクごと: boneMaxSpeeds 使用時の追従角速度(deg/s)。
         private float[] followVelYaw;
         private float[] followVelPitch;
-        private bool aimedOnce;         // 射出口が回されていて、休みへ1回戻す必要がある
+        private bool aimedOnce;         // 1 度でも照準回転され、初期向きへ戻す必要があるか
 
         private int[] probeBones = { 0, 7, 8, 54, 9, 10, 13, 15, 17, 14, 16, 18, 1, 3, 5, 2, 4, 6 };
-        private Vector3 wish;           // Wish / Resolve の結果(U# のユーザーのメソッドは out 引数を使えない)
+        private Vector3 wish;           // Wish / Resolve の出力先(U# ユーザーメソッドは out 引数不可のため)
 
-        // プレイヤー。そのフレームのすべての判定のために、フレームごとに1回読む。
+        // 全プレイヤー位置キャッシュ(連射の複数経路判定向けに 1 フレーム 1 回更新)。
         private VRCPlayerApi[] players = new VRCPlayerApi[16];
         private Vector3[] pFeet = new Vector3[16];
         private Vector3[] pHead = new Vector3[16];
@@ -270,28 +270,28 @@ namespace Mecaota.Gunner
 
         private RaycastHit[] castHits = new RaycastHit[CastBuffer];
 
-        // 当たり判定の結果(持ち主)。ボーンとその中での点は、残す着弾についてだけ求める(FinishCast)。
+        // 当たり判定結果(オーナー)。ボーンとローカル座標は確定時のみ FinishKept() で計算。
         private int castKind;
         private int castIndex;
         private Vector3 castPoint;
         private Vector3 castLocal;
         private float castDistance;
         private VRCPlayerApi castPlayer;
-        // 連射が残した判定(そのフレームで一番よい接触)。
+        // WriteRecord() 用に確定した最新のヒット判定結果(Shoot / StreamCollide の KeepCast で保持)。
         private int keepKind;
         private int keepIndex;
         private Vector3 keepPoint;
         private Vector3 keepLocal;
         private float keepDistance;
         private VRCPlayerApi keepPlayer;
-        private int recBone;            // FinishCast の結果
+        private int recBone;            // FinishKept の結果
 
-        // ================= 起動と終了 =================
+        // ================= 初期化と無効化 =================
 
         private void Start()
         {
             Init();
-            // 持ち主以外は最初の状態を待つ。持ち主は入ってきた人ごとに送り直す(OnPlayerJoined)。
+            // 非オーナーは初回同期を待つ。オーナーは新規参加者に送信する(OnPlayerJoined)。
             if (Networking.IsOwner(gameObject)) baselined = true;
         }
 
@@ -373,7 +373,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        /// <summary>muzzles の値を射出口ごとの配列へ写す。エディタは Play 中の変更を効かせるために呼ぶ(射出口の数、撃ち方、連動、連射の粒子の数は起動時のまま)。</summary>
+        /// <summary>muzzles の設定を内部配列へコピーする。Play 中の変更反映にエディタが呼ぶ(射出口数・fireMode・連動構成・連射バッファ長は起動時固定)。</summary>
         public void _LoadMuzzles()
         {
             int n = emitterCount;
@@ -432,7 +432,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // 受け取った配列は、大きさが合っていれば残す。Init より前に届いた状態を消さないため。
+        // 大きさが合っていれば既存同期配列を維持し、Init より前に受信したデータを消さない。
         private void EnsureSyncArrays()
         {
             int n = SyncSlots;
@@ -452,7 +452,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // Init で取った休みの姿勢から休みの座標系を作る(呼び出し側が先に連動したボーンを放すので、ボーンも休みにある)。
+        // Init 時に取得した初期姿勢から基準座標系を構築する(呼び出し前にリンク済みボーンを解放して初期姿勢に戻すこと)。
         private void InitAimFrames()
         {
             int e = emitterCount;
@@ -475,7 +475,7 @@ namespace Mecaota.Gunner
                     restRel[i] = restLocal[i];
                     continue;
                 }
-                // 先端のボーンからの相対(起動時の姿勢)。射出口がボーンの子孫でなくても使える。
+                // 先端ボーン基準の初期相対回転。射出口がボーンの子孫でなくても動作する。
                 restRef[i] = bone;
                 restRel[i] = Quaternion.Inverse(bone.rotation) * m.rotation;
                 int at = -1;
@@ -504,8 +504,8 @@ namespace Mecaota.Gunner
             BuildChains(count);
         }
 
-        // 連動ごとの鎖と道を作る。追加のボーンは先頭のボーンの祖先だけを使い、祖先でないボーン・別の連動が使っているボーン・
-        // 別の連動の先頭のボーンは無視する(点検が赤で知らせる)。追加のボーンが無ければ、鎖も道も先頭のボーン1本だけ。
+        // リンクごとのボーンチェーンとパスを構築する。追加ボーンは先端ボーンの祖先のみ有効で、
+        // 非祖先・他リンク使用済み・他リンク先端ボーンは無視する(Check でエラー表示)。
         private void BuildChains(int count)
         {
             int extraCount = 0;
@@ -521,13 +521,12 @@ namespace Mecaota.Gunner
             for (int b = 0; b < count; b++)
             {
                 claimed[claimedCount] = links[b];
-                claimedBy[claimedCount] = -1; // 先頭のボーンはどの鎖の追加にもならない
+                claimedBy[claimedCount] = -1; // 先端ボーン自体はどのチェーンの追加要素にもしない
                 claimedCount++;
             }
             Transform[] anc = new Transform[MaxAncestors];
             int chainTotal = 0;
             int pathTotal = 0;
-            // 1回目: 祖先を下からたどり、この連動の追加のボーンを取る。いちばん上に取れたボーンまでが道になる。
             for (int b = 0; b < count; b++)
             {
                 int depth = Ancestors(links[b], anc);
@@ -555,7 +554,6 @@ namespace Mecaota.Gunner
             pathChain = new int[pathTotal];
             int ci = 0;
             int pi = 0;
-            // 2回目: 上から順に並べる。
             for (int b = 0; b < count; b++)
             {
                 Ancestors(links[b], anc);
@@ -593,7 +591,6 @@ namespace Mecaota.Gunner
             }
         }
 
-        // t の親から上へ、祖先を into に入れる(下から順)。数を返す。
         private int Ancestors(Transform t, Transform[] into)
         {
             int n = 0;
@@ -607,7 +604,6 @@ namespace Mecaota.Gunner
             return n;
         }
 
-        // t が、連動 b に属する射出口の、先端より上のボーンとして指定されているか。
         private bool IsExtraOf(Transform t, int b)
         {
             for (int e = 0; e < emitterCount; e++)
@@ -627,7 +623,7 @@ namespace Mecaota.Gunner
 
         private void OnDisable()
         {
-            // 戻してくれる PostLateUpdate が無いので、連動したボーンはすぐに戻す。
+            // PostLateUpdate が動かなくなるため、連動ボーンを即座に初期姿勢へ戻す。
             if (initialized) ReleaseLinks();
             StopSources(fireSources);
             StopSources(impactSources);
@@ -648,7 +644,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // 鎖の全部のボーンを休みのローカル回転へ戻す。
+        // チェーン内の全ボーンを初期ローカル回転へ戻す。
         private void RestoreChain(int b)
         {
             int start = linkChainStart[b];
@@ -656,9 +652,9 @@ namespace Mecaota.Gunner
             for (int j = start; j < end; j++) if (chainBone[j] != null) chainBone[j].localRotation = chainBase[j];
         }
 
-        // ================= 受け手 =================
+        // ================= レシーバー =================
 
-        /// <summary>実行中に受け手を receivers に足す(同じ受け手は二重に足さない)。</summary>
+        /// <summary>実行中にレシーバーを receivers へ追加する(重複登録はしない)。</summary>
         public void _Register(GunnerHitReceiver receiver)
         {
             if (receiver == null) return;
@@ -671,7 +667,7 @@ namespace Mecaota.Gunner
             RecountLate();
         }
 
-        // wantsLateStep は毎フレームではなくここで読む。後で変える受け手は、これをもう一度呼ぶ。
+        // wantsLateStep は毎フレームではなくここでキャッシュする。実行中に切り替えた場合は再度呼ぶ。
         public void _RefreshReceivers() { RecountLate(); }
 
         private void RecountLate()
@@ -690,7 +686,7 @@ namespace Mecaota.Gunner
             lateReceivers = late;
         }
 
-        // どのループも始めた時の配列をたどる: 受け手がコールバックの中で登録することがあるため。
+        // コールバック内で _Register が呼ばれて配列が差し替わっても安全なよう、開始時の配列参照を走査する。
         private void NotifyHit()
         {
             PlayImpact();
@@ -704,7 +700,7 @@ namespace Mecaota.Gunner
             for (int i = 0; i < list.Length; i++) if (list[i] != null) list[i]._OnHitGone(this);
         }
 
-        // 粒子の有無に関係なく、各端末で発射の瞬間に1回ずつ呼ぶ(粒子の無い rig でも音を出せるように)。
+        // パーティクル有無にかかわらず各端末で発射時に 1 回呼ぶ(パーティクルなし rig の発射音再生にも対応)。
         private void NotifyFire(int e, bool isStream, bool replay, int payload)
         {
             fireEmitter = e;
@@ -718,9 +714,8 @@ namespace Mecaota.Gunner
 
         // ================= 音 =================
 
-        // 発射音の音源は動かさない。e < 0(連射の開始)は、持ち主の狙う組の連射の射出口のうち発射音の音源がある先頭の射出口。
-        // 組は同期した aimEmitSync で見る(ほかの端末の aimEmitters はその端末自身の組)。
-        // 入室時に既に続いていた連射(replay)は今撃たれたのではないので鳴らさない。
+        // 発射音 AudioSource は移動しない。e < 0(連射開始)は同期済み aimEmitSync 内の先頭 Stream 射出口から再生。
+        // Late Joiner 時に既に続いていた連射(replay)は新規発射ではないため鳴らさない。
         private void PlayFireSound(int e, bool replay)
         {
             if (replay) return;
@@ -746,7 +741,7 @@ namespace Mecaota.Gunner
             if (PlaySound(source, Clip(impactClips, hitEmitter), Value(impactMinIntervals, hitEmitter, 0f))) source.transform.position = hitPoint;
         }
 
-        // 着弾の記録には面の向きが無いので、Raycast で取り直す。
+        // 同期データに法線が含まれないため、Raycast で再取得する。
         private void EmitImpactParticles()
         {
             ParticleSystem ps = Particles(impactParticles, hitEmitter);
@@ -770,7 +765,7 @@ namespace Mecaota.Gunner
             ps.Emit(Mathf.Max(1, Number(impactBursts, hitEmitter, 0)));
         }
 
-        // 鳴っている途中でも、最短間隔を過ぎていれば頭から鳴らし直す。PlayOneShot は音ごとに位置を変えられないので使わない。
+        // 最短間隔経過後は再生中でも頭から鳴らし直す(AudioSource 位置を個別に動かすため PlayOneShot は使わない)。
         private bool PlaySound(AudioSource source, AudioClip clip, float minInterval)
         {
             if (source == null || (source.isPlaying && source.time < minInterval)) return false;
@@ -786,13 +781,13 @@ namespace Mecaota.Gunner
             for (int i = 0; i < sources.Length; i++) if (sources[i] != null) sources[i].Stop();
         }
 
-        // ================= 公開の操作 =================
+        // ================= 公開 API =================
 
-        /// <summary>単発の一斉射(狙う射出口の組のうち、撃ち方が単発の射出口。payload は 0)。</summary>
+        /// <summary>Single 射出口の一斉発射(照準対象内の全 Single 射出口。payload = 0)。</summary>
         public void Fire() { _FireWith(-1, 0); }
 
-        // emitter < 0 = 一斉射(狙う射出口の組のうち、撃ち方が単発の射出口)。emitter >= 0 は撃ち方や組に関係なく、その射出口で
-        // 単発を撃つ(組の外の射出口は休みの向きで撃つ)。payload はここでは中身を見ない。弾の受け手が記録ごとに書き換えてよい。
+        // emitter < 0: 照準対象内の全 Single 射出口を一斉発射。emitter >= 0: fireMode や照準対象に関係なく指定射出口で単発発射
+        // (照準対象外は初期向きで発射)。payload は rig 側では解釈せずレシーバーへそのまま渡す。
         public void _FireWith(int emitter, int payload)
         {
             Init();
@@ -805,8 +800,8 @@ namespace Mecaota.Gunner
             if (Shoot(emitter, payload, null)) _Commit();
         }
 
-        // 撃つ前のアニメを流し、その合図(_AnimFire)で撃つ。mask の射出口のうち、撃つ前のクリップがある先頭の射出口のクリップを流す。
-        // false = クリップが無い(すぐ撃つ)。true = 合図を待つ。クリップが終わるまで次は受け付けない(true を返して捨てる)。
+        // preFireClip を再生し、_AnimFire イベントで発射する。mask 内で preFireClip を持つ最初の射出口を再生する。
+        // false = クリップなし(即発射)。true = イベント待ち、または他クリップ再生中のため入力を破棄。
         private bool WaitPreFire(int mask, int payload)
         {
             if (fireAnimator == null) return false;
@@ -823,30 +818,29 @@ namespace Mecaota.Gunner
             return false;
         }
 
-        // 撃つ前のアニメの Animation Event(SendCustomEvent)から呼ぶ。アニメを流した全端末に届くが、撃つのは待っている持ち主の端末だけ。
+        // preFireClip の Animation Event(SendCustomEvent)から呼ばれる。全端末で呼ばれるが、発射処理は待機中のオーナー端末のみ実行。
         public void _AnimFire()
         {
-            // GunnerPre が下りていれば、このクリップではもう撃った(または連射の待ちを打ち切った)。
+            // GunnerPre が既に false なら、この再生では発射済みかキャンセル済み。
             if (preEmitter < 0 || !Networking.IsOwner(gameObject) || !fireAnimator.GetBool("GunnerPre" + preEmitter)) return;
             fireAnimator.SetBool("GunnerPre" + preEmitter, false);
             if (streamMine && !streamOn) StreamGo();
             else if (Shoot(preEmitter, prePayload, null)) _Commit();
         }
 
-        /// <summary>撃つ前のクリップが流れている間は真(合図で撃った後も、クリップが終わるまで)。</summary>
+        /// <summary>preFireClip が再生中なら true(発射後からクリップ終了までも含む)。</summary>
         public bool _IsPreFiring() { return preEmitter >= 0; }
 
         private void ClearPreFire()
         {
             fireAnimator.SetBool("GunnerPre" + preEmitter, false);
             preEmitter = -1;
-            if (!streamOn) streamMine = false;  // 合図が来なかった連射の待ちは、始めずに捨てる
+            if (!streamOn) streamMine = false;  // _AnimFire が来なかった連射待ちは開始せずに破棄
         }
 
-        // 一斉射を引数で決めて撃つ。rig の欄は何も書き換えない(撃った後に戻すものは無い)。
-        // mask: 使う射出口の組(ビット i = 射出口 i。-1 = 全部)。狙う射出口の組(_SetAimEmitters)と両方に入っている射出口だけが撃つ。
-        // offsets: 射出口ごとの狙いのずらし(度。x = 左右で右が +、y = 上下で上が +)。狙った後の向きにこの角度を足して撃つ。
-        //   null・短い・(0, 0) の射出口はずらさない。可動域では切らない。持ち主の端末で撃つ時だけ使う(着弾の点と外れた向きは同期で伝わる)。
+        // 指定条件で一斉発射する。rig の状態は変更しない。
+        // mask: 発射候補マスク(ビット i = 射出口 i、-1 = 全体)。aimEmitters との積集合に含まれる射出口のみ発射。
+        // offsets: 射出口ごとの角度オフセット(度。x = 右+, y = 上+)。可動域クランプなし、オーナー端末のみ使用。
         public void _FireVolley(int payload, int mask, Vector2[] offsets)
         {
             Init();
@@ -860,13 +854,13 @@ namespace Mecaota.Gunner
             if (any) _Commit();
         }
 
-        /// <summary>連射を始める(payload は 0)。</summary>
+        /// <summary>連射を開始する(payload = 0)。</summary>
         public void StartStream() { _StartStreamWith(0); }
 
         /// <summary>
-        /// payload 付きで連射を始める(rig を取る)。狙う組に連射の射出口が無ければ何もしない。撃つ前のクリップがあれば、単発と同じく
-        /// その合図で始める。ほかの撃つ前のクリップが流れている間は、単発と同じく、クリップのある連射は受け付けず、クリップの無い連射はすぐ始める。
-        /// もう連射中なら payload と狙いだけを送り直す。合図を待っている間(streamMine && !streamOn)は何もしない。
+        /// payload 付きで連射を開始する(オーナー権を取得)。照準対象に Stream 射出口が無ければ何もしない。
+        /// preFireClip があれば _AnimFire で開始し、他クリップ再生中は単発と同じ規則で無視または即開始する。
+        /// 既に連射中なら payload と照準のみ再送信し、開始待ち中なら何もしない。
         /// </summary>
         public void _StartStreamWith(int payload)
         {
@@ -897,7 +891,7 @@ namespace Mecaota.Gunner
             SendNow();
         }
 
-        // この端末が始めた連射だけを止める: 遅れて届いた放す操作で、ほかの人の新しい連射を止めてはいけない。
+        // この端末で開始した連射のみ停止する(他者の遅延操作で新しい連射を止めないため)。
         public void StopStream()
         {
             Init();
@@ -906,7 +900,7 @@ namespace Mecaota.Gunner
             if (!mine || !Networking.IsOwner(gameObject)) return;
             if (!streamOn)
             {
-                // 待ちの打ち切り: GunnerPre を下ろすと合図が来ても始めない。クリップは終わりまで流れる。
+                // 開始待ちキャンセル: GunnerPre を下げると _AnimFire が来ても開始しない(クリップ自体は末尾まで再生)。
                 fireAnimator.SetBool("GunnerPre" + preEmitter, false);
                 return;
             }
@@ -916,7 +910,7 @@ namespace Mecaota.Gunner
             SendNow();
         }
 
-        // 持ち主: 自分の連射もボーンの連動も狙いを受け持たなくなったら、ほかの人の画面の射出口は休みに戻る。
+        // オーナー: 連射もボーン連動も無効になったら、他端末の照準を初期向きへ戻すため同期を解除する。
         private void ClearSyncedAimIfUnused()
         {
             if (AimSynced()) return;
@@ -926,7 +920,7 @@ namespace Mecaota.Gunner
 
         private bool AimSynced() { return (streamOn && streamMine) || (BoneOn() && links.Length > 0); }
 
-        // 飛んでいるものを止める: まだ届いていない弾は引退させ、届いた着弾は残す。
+        // 飛翔中のみ停止: 未到達の弾を破棄し、到達済みのヒット履歴は残す。
         public void StopFire()
         {
             Init();
@@ -938,7 +932,7 @@ namespace Mecaota.Gunner
             _Commit();
         }
 
-        /// <summary>届いた着弾も飛んでいる弾も、記録を全部消す(rig を取る)。</summary>
+        /// <summary>飛翔中の弾と到達済みヒット履歴をすべて消去する(オーナー権を取得)。</summary>
         public void ClearHits()
         {
             Init();
@@ -950,7 +944,7 @@ namespace Mecaota.Gunner
             _Commit();
         }
 
-        // 持ち主だけ: 記録を今すぐ送る。
+        // オーナーのみ: ヒット履歴の同期を即座に送信する。
         public void _Commit()
         {
             if (!Networking.IsOwner(gameObject)) return;
@@ -958,34 +952,34 @@ namespace Mecaota.Gunner
             SendNow();
         }
 
-        // 撃つ前に rig の持ち主になっておくべき部品(例: つかんだコントローラー)のため。true = 今は持ち主。
+        // 発射前に事前オーナー取得が必要なコンポーネント(例: GunnerHandController)向け。true = オーナー。
         public bool _TakeOwnership()
         {
             Init();
             return TakeOwnership();
         }
 
-        /// <summary>連射の射出口は連射を始め(TriggerUp で止まる)、単発の射出口は1回撃つ。</summary>
+        /// <summary>Stream 射出口は連射開始(TriggerUp で停止)、Single 射出口は 1 発発射する。</summary>
         public void TriggerDown()
         {
             StartStream();
             Fire();
         }
 
-        /// <summary>この端末が始めた連射を止める。</summary>
+        /// <summary>この端末で開始した連射を停止する。</summary>
         public void TriggerUp() { StopStream(); }
 
-        // 持ち主の端末だけ: 連射の粒子が着弾を記録してよいか。off の間に飛んだ区間は、on にしても判定しない。
+        // オーナーのみ: 連射パーティクルの当たり判定有無を設定する。off 中に飛んだ区間は on に戻しても判定しない。
         public void _SetCollision(bool on)
         {
             Init();
             collideOn = on;
         }
 
-        /// <summary>連射中なら true(誰が始めたかは問わない。同期した値)。</summary>
+        /// <summary>連射中なら true(開始者を問わない同期値)。</summary>
         public bool _IsStreaming() { return streamOn; }
 
-        /// <summary>連射の粒子がまだ射程の中を飛んでいれば true。</summary>
+        /// <summary>連射パーティクルがまだ射程内を飛翔中なら true。</summary>
         public bool _IsStreamInFlight()
         {
             if (!initialized) return false;
@@ -994,14 +988,14 @@ namespace Mecaota.Gunner
             return false;
         }
 
-        /// <summary>ボーンの連動が今 on なら true。</summary>
+        /// <summary>ボーン連動が現在有効なら true。</summary>
         public bool _IsBoneFollowing() { return BoneOn(); }
 
-        // ---------------- 狙い ----------------
-        // 狙っても rig は取らない。持ち主の狙いは、連射中かボーンの連動が on の間は同期する。ほかの人の
-        // 狙いは、その人の画面の射出口だけを回す。
+        // ---------------- 照準 ----------------
+        // 照準設定だけではオーナー権を取得しない。オーナーの照準は連射中またはボーン連動中に同期し、
+        // 非オーナーのローカル照準はその端末上でのみ反映する。
 
-        /// <summary>ワールドの点を狙う。射出口ごとにその点へ向く。</summary>
+        /// <summary>指定したワールド座標を狙う(射出口ごとにその点へ向く)。</summary>
         public void _SetAimTarget(Vector3 worldPoint)
         {
             Init();
@@ -1009,19 +1003,16 @@ namespace Mecaota.Gunner
             aimVector = worldPoint;
         }
 
-        /// <summary>狙いを外す。射出口は休みの向きに戻る。</summary>
+        /// <summary>照準を解除し、射出口を初期向きへ戻す。</summary>
         public void ResetAim()
         {
             Init();
             aimMode = AimNone;
         }
 
-        // 狙う射出口の組(ビット i = 射出口 i)。-1・0・有効な射出口が1つも入っていない組 = 全部(既定)。
-        // 組の外の射出口は狙いを受けず休みの向きに戻り(連動したボーンはなめらかに戻る)、連射と一斉射(_FireWith(-1, …)・
-        // _FireVolley)も組の中の射出口だけから出る。射出口を指定した _FireWith(番号, …) は組の外でも休みの向きで撃つ。
-        // 狙いと同じ扱い: rig は取らず、持ち主の組は狙いと一緒に同期する(組が変わったら狙いが変わったものとして送る)。
-        // 組は1つの狙いを受ける射出口を決めるだけで、射出口ごとに別の点を狙うことはできない。組を替えた後の待ち
-        // (行ったり来たりを止める時間)は rig が持たないので、組を使う側が持つ。
+        // 照準対象マスクを設定する(ビット i = 射出口 i)。-1・0・有効射出口を含まない値は全射出口(既定)。
+        // 対象外の射出口は初期向きへ戻り(連動ボーンも滑らかに戻る)、連射と一斉射も対象内の射出口のみ使用する。
+        // オーナー権は取らず、オーナーのマスクは照準と一緒に同期する。切替時のチャタリング防止は呼び出し側で行う。
         public void _SetAimEmitters(int mask)
         {
             Init();
@@ -1031,13 +1022,13 @@ namespace Mecaota.Gunner
             aimEmitters = m;
         }
 
-        /// <summary>ボーンの連動を on にする(_SetBoneFollow(true))。</summary>
+        /// <summary>ボーン連動を有効にする(_SetBoneFollow(true))。</summary>
         public void BoneFollowOn() { _SetBoneFollow(true); }
 
-        /// <summary>ボーンの連動を off にする(_SetBoneFollow(false))。</summary>
+        /// <summary>ボーン連動を無効にする(_SetBoneFollow(false))。</summary>
         public void BoneFollowOff() { _SetBoneFollow(false); }
 
-        /// <summary>ボーンの連動を切り替える。rig を取り、全員に同期する。</summary>
+        /// <summary>ボーン連動を切り替える(オーナー権を取得して全端末へ同期)。</summary>
         public void _SetBoneFollow(bool on)
         {
             Init();
@@ -1054,13 +1045,13 @@ namespace Mecaota.Gunner
             SendNow();
         }
 
-        // ================= 射撃(持ち主) =================
+        // ================= 射撃(オーナー) =================
 
         private bool TakeOwnership()
         {
             VRCPlayerApi local = Networking.LocalPlayer;
             if (!Utilities.IsValid(local)) return false;
-            // 最初の状態が届くまで、この端末の記録は空: それを書くと全員の記録を消してしまう。
+            // 初回同期前に書き込むと全端末の履歴を空で上書きしてしまうため、受信完了まで拒否する。
             if (!baselined && !Networking.IsOwner(gameObject)) return false;
             if (!Networking.IsOwner(gameObject)) Networking.SetOwner(local, gameObject);
             if (!Networking.IsOwner(gameObject)) return false;
@@ -1072,7 +1063,7 @@ namespace Mecaota.Gunner
         private bool Shoot(int e, int payload, Vector2[] offsets)
         {
             if (!ValidEmitter(e)) return false;
-            // PostLateUpdate の外の入力から呼ばれる: 先に狙いを今の状態にする。狙う組の外の射出口は休みの向き。
+            // PostLateUpdate 外の入力から呼ばれるため先に現在の照準を反映する(対象外は初期向き)。
             AimEmitter(e, InAim(e, aimEmitters) ? aimMode : AimNone, aimVector);
             Vector3 origin = emitters[e].position;
             Vector3 dir = emitters[e].forward;
@@ -1087,7 +1078,7 @@ namespace Mecaota.Gunner
                 mDir[e] = dir;
                 mPayload = payload;
                 seenMiss[e] = mSeq[e];
-                // 受け手が粒子の発射より前に firePayload を読めるように、通知を先にする(粒子を戻すのはさらに前)。
+                // _OnFire でレシーバーが変更した見た目を上書きしないよう、PrepareFly の後に NotifyFire を呼ぶ。
                 PrepareFly(e);
                 NotifyFire(e, false, false, payload);
                 Fly(e, -1, dir, _Range(e));
@@ -1109,19 +1100,18 @@ namespace Mecaota.Gunner
             keepPlayer = castPlayer;
         }
 
-        // 連射、持ち主: 残した接触を記録し、すぐに見せる。次の間引いた送信で送る。
+        // 連射・オーナー: 確定したヒットを記録し、ローカルへ即時反映したうえで次の間引き送信で送る。
         private void StreamHit(int emitter)
         {
             if (!ValidEmitter(emitter) || !Networking.IsOwner(gameObject)) return;
-            // まだ誰も受け取っていない記録を輪が上書きしてしまう時は、その接触を記録しない(送信は次の機会に出る。
-            // PostLateUpdate を参照)。これで、ほかの人に届かない着弾をどの端末も見ることがない。
+            // 未送信スロットをリングバッファが上書きする場合は記録をスキップし、全端末へ届かないヒットが発生するのを防ぐ。
             if (WouldEvictUnsent()) return;
             int s = WriteRecord(emitter, streamPayload, true);
             arriveAt[s] = Time.time;
             dirty = true;
         }
 
-        // 残した判定を次の枠に書く。そこにあった古い記録は、seq が変わることで先にどこでも消える。
+        // 保持中の判定結果を次のスロットへ書き込む。seq 更新により古い記録は各端末で破棄される。
         private int WriteRecord(int e, int payload, bool instant)
         {
             int s = hSeq % slots;
@@ -1148,8 +1138,7 @@ namespace Mecaota.Gunner
             hPayload[s] = hitPayload;
             hLocal[s] = keepLocal;
             hWriter[s] = WriterMark();
-            // インスタンスに1人だけ(または ClientSim)だと何もシリアライズされず、OnPostSerialization で sentSeq が進まない。
-            // 取りこぼす相手もいないので、すべての記録を送り済みとみなす。
+            // ソロインスタンスや ClientSim では OnPostSerialization が呼ばれないため、ここで送信済みとみなす。
             if (VRCPlayerApi.GetPlayerCount() <= 1) sentSeq = seq;
             HoldSlot(s, seq);
             kWorld[s] = keepPoint;
@@ -1167,28 +1156,28 @@ namespace Mecaota.Gunner
             return ((id & WriterIdMask) << WriterIdShift) | tick;
         }
 
-        // 記録を書いてからのミリ秒。記録の印から求める(約2.3時間までは正確で、その後は一周する)。
+        // 記録時刻からの経過ミリ秒(約 2.3 時間で一周)。
         private int WriterAgeMs(int mark)
         {
             int now = (Networking.GetServerTimeInMilliseconds() >> TickShift) & TickMask;
             return ((now - (mark & TickMask)) & TickMask) * TickMs;
         }
 
-        // 端末ごと: 新しい `used` 件より古い記録はここで手放す(もっと使う端末のために同期はしたまま)。
+        // ローカル処理: maxHits を超えて古くなったスロットは破棄する(他端末向けに同期配列自体は維持)。
         private void ForgetUnused()
         {
             if (used >= slots) return;
             for (int s = 0; s < slots; s++) if (slotSeq[s] != 0 && slotSeq[s] <= hSeq - used) DropSlot(s);
         }
 
-        // 残したプレイヤーへの着弾に、一番近いボーンとそのボーンの座標系での点を付ける(この1つの記録について、今だけ)。
+        // プレイヤーへのヒットに対し、最近傍ボーンとそのローカル座標をこの記録について確定する。
         private void FinishKept()
         {
             recBone = -1;
             if (keepKind != KindPlayer) return;
             if (!Utilities.IsValid(keepPlayer))
             {
-                // 判定から今までにプレイヤーが抜けた: 点はワールドのまま残す。
+                // 判定からここまでにプレイヤーが退出した場合はワールドヒットとして残す。
                 keepKind = KindWorld;
                 keepLocal = keepPoint;
                 return;
@@ -1202,7 +1191,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // この端末は枠 s の同期の記録を seq として持つようになった: 写して、届くのを待つ。
+        // スロット s に seq の同期データを保持し、到達時刻を待つ。
         private void HoldSlot(int s, int seq)
         {
             slotSeq[s] = seq;
@@ -1210,7 +1199,7 @@ namespace Mecaota.Gunner
             kPayload[s] = hPayload[s];
             kLocal[s] = hLocal[s];
             kWriter[s] = hWriter[s];
-            // 求める前に点が分かるのはワールドの記録だけ。分からない時は hitResolved で受け手に知らせる。
+            // 座標解決前に位置が確定しているのは KindWorld のみ。未解決時は hitResolved = false で通知する。
             kWorld[s] = MetaKind(hMeta[s]) == KindWorld ? hLocal[s] : Vector3.zero;
             arrived[s] = false;
             slotDropped[s] = false;
@@ -1227,7 +1216,7 @@ namespace Mecaota.Gunner
             hWriter[s] = 0;
         }
 
-        // 端末ごと: この枠はもう、この端末が知っていたものを持っていない。着弾を聞いていた受け手にだけ知らせる。
+        // ローカル処理: スロット s を無効化する。既に _OnHit を受信していたレシーバーにのみ _OnHitGone を通知する。
         private void DropSlot(int s)
         {
             if (slotSeq[s] == 0) return;
@@ -1241,7 +1230,7 @@ namespace Mecaota.Gunner
             if (wasArrived) NotifyGone();
         }
 
-        // ================= 記録 =================
+        // ================= ヒット記録 =================
 
         private int Pack(int e, int kind, int bone, int index, bool instant)
         {
@@ -1290,7 +1279,7 @@ namespace Mecaota.Gunner
             hitDistance = ValidEmitter(hitEmitter) ? Vector3.Distance(emitters[hitEmitter].position, hitPoint) : 0f;
         }
 
-        // 記録のワールドの点を wish へ。false = 今は求められない(プレイヤーがいない、動くオブジェクトが無い)。
+        // 記録座標をワールド座標 wish へ解決する(ターゲット不在なら false)。
         private bool Resolve(int m, Vector3 local)
         {
             int kind = MetaKind(m);
@@ -1309,7 +1298,7 @@ namespace Mecaota.Gunner
                 int b = MetaBone(m);
                 if (b >= 0)
                 {
-                    // ボーンの姿勢を直接読む: コンストレイントで動く Transform は1フレーム遅れるため。
+                    // Constraint 追従の Transform は 1 フレーム遅れるため、ボーン姿勢を直接読む。
                     HumanBodyBones bone = (HumanBodyBones)b;
                     Vector3 pos = player.GetBonePosition(bone);
                     if (pos != Vector3.zero) { wish = pos + player.GetBoneRotation(bone) * local; return true; }
@@ -1322,7 +1311,7 @@ namespace Mecaota.Gunner
 
         // ================= 当たり判定 =================
 
-        // origin + dir * (0..range) に沿って一番近い接触: この rig に属さないワールドのコライダー、次にプレイヤー。判定の結果を埋める。
+        // origin + dir * (0..range) 上の最近傍ヒットを探索(自 rig 以外のコライダー、次いでプレイヤー)。
         private bool Cast(int e, Vector3 origin, Vector3 dir, float range)
         {
             castKind = KindNone;
@@ -1349,7 +1338,7 @@ namespace Mecaota.Gunner
             }
             if (PlayerTouch(origin, dir, reach, radius)) return true;
             if (best < 0) return false;
-            // コライダーの中から始めた判定は、距離0とゼロの点を返す。
+            // コライダー内部からの SphereCast は距離 0・座標ゼロになるため origin を使う。
             castPoint = castHits[best].distance > 0f ? castHits[best].point : origin;
             castDistance = castHits[best].distance;
             int mover = MoverOf(castHits[best].transform);
@@ -1372,7 +1361,7 @@ namespace Mecaota.Gunner
             return -1;
         }
 
-        // 全プレイヤーの足・頭・半径を、フレームごとに1回(連射は1フレームに多くの経路を判定する)。
+        // 全プレイヤーの足・頭・半径を 1 フレームに 1 回キャッシュ(連射の多数経路判定で共有)。
         private void ReadPlayers()
         {
             int frame = Time.frameCount;
@@ -1405,7 +1394,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // プレイヤーのコライダーはアバターに付いていかないので、代わりに足から頭までのカプセルを体とする。
+        // アバターのコライダーは追従しないため、足〜頭のカプセルでプレイヤー判定を行う。
         private bool PlayerTouch(Vector3 origin, Vector3 dir, float reach, float shotRadius)
         {
             ReadPlayers();
@@ -1434,7 +1423,7 @@ namespace Mecaota.Gunner
             return true;
         }
 
-        // 着弾の瞬間に、撃たれた本人の体のカプセルに point がまだ触れているか(見つからなければ外れ扱いにしない)。
+        // 着弾時刻にローカルプレイヤーの体カプセルと point が交差しているか(未取得時は外れ扱いにしない)。
         private bool LocalBodyHas(Vector3 point, int e)
         {
             ReadPlayers();
@@ -1450,7 +1439,7 @@ namespace Mecaota.Gunner
             return true;
         }
 
-        // 弾に沿った距離(0..reach)のうち、線分 a-b に一番近づく所。
+        // レイ区間(0..reach)上で線分 a-b に最も近い距離を返す。
         private float SegmentApproach(Vector3 origin, Vector3 dir, float reach, Vector3 a, Vector3 b)
         {
             Vector3 seg = b - a;
@@ -1461,7 +1450,7 @@ namespace Mecaota.Gunner
             float denom = ss - ds * ds;
             float along = denom > 0.000001f ? (ds * Vector3.Dot(seg, w) - ss * Vector3.Dot(dir, w)) / denom : 0f;
             along = Mathf.Clamp(along, 0f, reach);
-            // 体の端を範囲に収めると弾の上の一番よい点がずれることがあるので、もう1回だけ合わせ直す。
+            // 端点でクランプされた場合に弾線分上の最近接点が変わるため、1 回だけ再投影する。
             Vector3 onBody = ClosestOnSegment(a, b, origin + dir * along);
             return Mathf.Clamp(Vector3.Dot(onBody - origin, dir), 0f, reach);
         }
@@ -1492,7 +1481,7 @@ namespace Mecaota.Gunner
             return best;
         }
 
-        // ================= 飛んでいる単発(全員) =================
+        // ================= 飛翔中の単発(全端末) =================
 
         private void Launch(int s)
         {
@@ -1504,7 +1493,7 @@ namespace Mecaota.Gunner
             bool valid = ValidEmitter(e);
             bool resolved = valid && Resolve(kMeta[s], kLocal[s]);
             Vector3 point = wish;
-            // 粒子を単発の設定へ戻すのは通知より前(受け手が _OnFire で整えた見た目を消さないため)。
+            // _OnFire でレシーバーが行う見た目変更を消さないよう、通知前に単発設定へ戻す。
             bool flies = resolved && (point - emitters[e].position).magnitude > 0.0001f;
             if (flies) PrepareFly(e);
             if (valid) NotifyFire(e, false, false, kPayload[s]);
@@ -1521,7 +1510,7 @@ namespace Mecaota.Gunner
             if (flies && dist > 0.0001f) Fly(e, s, to / dist, dist);
         }
 
-        // 同じ粒子を連射でも使う: 作ったときの単発の設定へ戻す(連射の粒子も消える)。Fly の前、_OnFire の通知より前に呼ぶ。
+        // 連射と共有しているパーティクルを単発設定へ戻す(連射粒子もクリア)。Fly・_OnFire より前に呼ぶ。
         private void PrepareFly(int e)
         {
             ParticleSystem ps = Particles(shotParticles, e);
@@ -1536,7 +1525,7 @@ namespace Mecaota.Gunner
             collision.enabled = baseCollision[e];
         }
 
-        // 呼ぶ前に PrepareFly を済ませておく。
+        // 呼び出し前に PrepareFly() を済ませておく。
         private void Fly(int e, int slot, Vector3 dir, float dist)
         {
             ParticleSystem ps = Particles(shotParticles, e);
@@ -1584,8 +1573,7 @@ namespace Mecaota.Gunner
             if (!first && stopSeq != seenStop) StopAllFlights();
             seenStop = stopSeq;
             int sinceJoin = Networking.GetServerTimeInMilliseconds() - joinMs;
-            // 毎回すべての枠を受け取った状態と突き合わせる。2つの端末が同じ seq を書いても(またはこの端末が
-            // 競り負けても)、残らなかったものを枠が持ち続けることはない。
+            // 毎回全スロットを受信データと照合し、同時書き込みの競合で負けたローカル記録が残らないようにする。
             for (int s = 0; s < n; s++)
             {
                 int q = SeqOfSlot(s);
@@ -1601,12 +1589,12 @@ namespace Mecaota.Gunner
                 bool fresh;
                 if (first)
                 {
-                    // 遅れて入った人: 入ってから(だいたい)後に書かれたものは新しく、残りは過去のもの。
+                    // Late Joiner: 参加後に記録されたとみなせるものだけを新規ヒットとして扱う。
                     fresh = WriterAgeMs(kWriter[s]) <= sinceJoin + JoinMarginMs;
                 }
-                else if (q > headSeq) fresh = true;          // ここで見たどれよりも先
-                else if (q == heldSeq) fresh = true;         // 同じ seq で書いた人が違う: 競り負けたので、こちらが本物
-                else fresh = false;                          // 古い記録が戻ってきた(巻き戻し)、または前に見たもの
+                else if (q > headSeq) fresh = true;          // ローカルで未確認の新しい seq
+                else if (q == heldSeq) fresh = true;         // 同一 seq の別記録者: 競合で書き換わった正規データ
+                else fresh = false;                          // 巻き戻しまたは既読の記録
                 if (!fresh)
                 {
                     arriveAt[s] = now;
@@ -1619,7 +1607,7 @@ namespace Mecaota.Gunner
             for (int i = 0; i < e; i++)
             {
                 if (mSeq[i] == seenMiss[i]) continue;
-                // 数が小さいのは、この端末自身の書き込みが巻き戻されたもの: 飛ばさずに合わせる。
+                // 減少時はローカル書き込みのロールバック。スキップせず同期値に合わせる。
                 bool newer = !first && mSeq[i] > seenMiss[i];
                 seenMiss[i] = mSeq[i];
                 if (newer && ValidEmitter(i))
@@ -1637,7 +1625,7 @@ namespace Mecaota.Gunner
             return kMeta[s] == hMeta[s] && kPayload[s] == hPayload[s] && kLocal[s] == hLocal[s] && kWriter[s] == hWriter[s];
         }
 
-        // 枠 s に対応する最新の seq(0 = まだ無い)。
+        // スロット s に対応する最新の seq(0 = 未使用)。
         private int SeqOfSlot(int s)
         {
             if (hSeq <= 0) return 0;
@@ -1646,7 +1634,7 @@ namespace Mecaota.Gunner
             return hSeq - back;
         }
 
-        // first = 入室後の最初の受信。その時に続いていた連射は、今始まったのではないので再生の印を付ける。
+        // first = 初回受信。入室時から継続中の連射には replay フラグを立てて発射音を鳴らさない。
         private void ApplyStreamState(bool first)
         {
             if (streamOn && !streamWas)
@@ -1663,7 +1651,7 @@ namespace Mecaota.Gunner
             if (RetirePlayer(player.playerId)) _Commit();
         }
 
-        // 持ち主: プレイヤーへの記録を引退させる(id < 0 = もういない全プレイヤーへの記録)。true = 何か変わった。
+        // オーナー: プレイヤーへのヒット記録を破棄する(id < 0 なら退出済み全プレイヤー分)。変更があれば true。
         private bool RetirePlayer(int id)
         {
             bool changed = false;
@@ -1693,18 +1681,18 @@ namespace Mecaota.Gunner
                 {
                     baselined = true;
                     EnsureSyncArrays();
-                    // 前の持ち主が持っていたものは送り済み。これからこの端末が書くものだけが未送信。
+                    // 前オーナー分の記録は送信済みとみなし、今後の書き込みのみ未送信とする。
                     sentSeq = hSeq;
                     if (hSeq > headSeq) headSeq = hSeq;
                     bool send = false;
-                    // ここにいる誰も始めていない連射(持ち主が抜けた、またはこの端末が撃つために rig を取った): 止める。
+                    // この端末で開始していない連射(前オーナー退出やオーナー権取得時)を停止する。
                     if (streamOn && !streamMine)
                     {
                         streamOn = false;
                         streamWas = false;
                         send = true;
                     }
-                    // 古い持ち主は自分の OnPlayerLeft の後片付けの前に抜けたかもしれない: いないプレイヤーへの記録を片付ける。
+                    // 前オーナーが OnPlayerLeft 前に退出した場合に備え、不在プレイヤーの記録を破棄する。
                     if (RetirePlayer(-1)) dirty = true;
                     if (dirty) _Commit();
                     else if (send) SendNow();
@@ -1727,7 +1715,7 @@ namespace Mecaota.Gunner
             if (result.success) sentSeq = pendingSeq;
         }
 
-        // 入ってきた人は最初の状態の後でしか撃たないので、持ち主は入ってきた全員に送る(空でも)。
+        // 新規参加者が初期状態受信前に撃たないよう、オーナーは参加ごとに現状を送信する。
         public override void OnPlayerJoined(VRCPlayerApi player)
         {
             if (!initialized || !Utilities.IsValid(player) || player.isLocal || !Networking.IsOwner(gameObject)) return;
@@ -1735,17 +1723,17 @@ namespace Mecaota.Gunner
             else SendNow();
         }
 
-        // ================= 毎フレーム =================
+        // ================= 毎フレーム更新 =================
 
         public override void PostLateUpdate()
         {
             if (!initialized) return;
             float now = Time.time;
             bool owner = Networking.IsOwner(gameObject);
-            // 撃つ前のクリップが終わった(合図が来なかったら撃たずに)、または持ち主でなくなった。
+            // preFireClip のタイムアウトまたはオーナー喪失時は発射せず状態を解除する。
             if (preEmitter >= 0 && (!owner || now >= preUntil)) ClearPreFire();
 
-            // 1. ボーンの連動、狙い: 射出口がこのフレームの姿勢を取る。持ち主の狙いは、ほかの全員には同期したもの。
+            // 1. ボーン連動と照準: 各射出口にこのフレームの姿勢を適用する。
             int mode = aimMode;
             Vector3 vec = aimVector;
             int emit = aimEmitters;
@@ -1758,7 +1746,7 @@ namespace Mecaota.Gunner
             StepLinks(Time.deltaTime, mode, vec, emit);
             ApplyAimAll(mode, vec, emit);
 
-            // 2. 連射、次に間引いた送信(連射の記録と狙いで共有する)。連射は持ち主の狙う組の連射の射出口だけから出る。
+            // 2. 連射ステップと間引き送信(連射ヒットと照準で共有)。
             StreamStep(now, owner, owner && collideOn ? collideMask : 0, StreamSet(owner ? aimEmitters : aimEmitSync));
             if (owner && AimSynced() && AimChanged())
             {
@@ -1769,11 +1757,11 @@ namespace Mecaota.Gunner
             }
             else if (owner && !AimSynced() && aimSyncMode != AimNone)
             {
-                // 古い狙い(前の持ち主のもの、または送らずに止めた時に残ったもの)は、ほかの人の射出口を回したままにしてしまう。
+                // 古い同期照準が残って他端末の射出口が回ったままになるのを防ぐため解除する。
                 aimSyncMode = (byte)AimNone;
                 aimPending = true;
             }
-            // 誰も受け取る前に上書きされそうな記録は、間隔を待たずにすぐ送る。
+            // 未受信スロットが上書きされそうな場合は送信間隔を待たず即座に送る。
             bool urgent = dirty && WouldEvictUnsent();
             if (owner && (dirty || aimPending) && (now >= nextSendAt || urgent) && !Networking.IsClogged)
             {
@@ -1782,7 +1770,7 @@ namespace Mecaota.Gunner
                 else SendNow();
             }
 
-            // 3. 飛んでいる弾と着弾。
+            // 3. 単発の飛翔状態と着弾通知。
             for (int i = 0; i < emitterCount; i++)
             {
                 if (!flightOn[i]) continue;
@@ -1807,7 +1795,7 @@ namespace Mecaota.Gunner
                 slotReplay[s] = false;
             }
 
-            // 4 と 5。端点、次に毎フレームの受け手(欲しがるものが無ければ飛ばす)。
+            // 4. ヒット端点の計算と wantsLateStep レシーバー呼び出し(該当レシーバーが無ければスキップ)。
             GunnerHitReceiver[] late = lateReceivers;
             if (late.Length == 0) return;
             for (int s = 0; s < slots; s++)
@@ -1823,7 +1811,7 @@ namespace Mecaota.Gunner
             for (int i = 0; i < late.Length; i++) if (late[i] != null) late[i]._OnGunnerLateStep(this);
         }
 
-        // 同期のフィールドに最後に入れた値(送った、または送る待ち)と比べる。
+        // 最後に同期変数へ設定した値と比較する。
         private bool AimChanged()
         {
             if (aimMode != aimSyncMode) return true;
@@ -1832,9 +1820,9 @@ namespace Mecaota.Gunner
             return false;
         }
 
-        // ================= 狙いとボーンの連動 =================
+        // ================= 照準とボーン連動 =================
 
-        // (mode, vec) が射出口 i に求める向きを、円錐の中に収めて wish へ。false = 狙いなし。
+        // (mode, vec) の目標方向を射出口 i の可動域円錐に収めて wish へ設定。false = 照準なし。
         private bool Wish(int mode, Vector3 vec, int i)
         {
             if (mode != AimTarget) return false;
@@ -1848,15 +1836,15 @@ namespace Mecaota.Gunner
             return true;
         }
 
-        // ワールドでの休みの回転。連動して持っているボーンは、狙いで回していない時の姿勢として扱う。
+        // ワールド空間の初期姿勢を返す。連動中のボーンは初期回転で計算する。
         private Quaternion RestWorld(int i)
         {
             Transform r = restRef[i];
             if (r == null) return restRel[i];
             int b = linkOf[i];
             if (b < 0 || !linkHeld[b]) return r.rotation * restRel[i];
-            // 鎖のいちばん上のボーンの親から、道のボーンのローカル回転を順に掛ける(鎖のボーンは休みの値、間のボーンは今の値)。
-            // 鎖のボーンを曲げると先頭のボーンの親も回るので、親の今の回転は使わない。ボーンが1本なら今までと同じ式になる。
+            // パス最上位ボーンの親を基準にローカル回転を合成する(チェーンボーンは初期値、中間ボーンは現在値)。
+            // 親ボーンの回転に影響されない基準を得るための計算(ボーン 1 本なら単純な計算と一致)。
             int start = linkPathStart[b];
             int end = start + linkPathCount[b];
             Transform topBone = pathBone[start];
@@ -1872,9 +1860,8 @@ namespace Mecaota.Gunner
             return rot * restRel[i];
         }
 
-        // 全員。追従の角度は狙いへ少しずつ寄り、ボーンはそのうち上限付きの割合を受け持つ。入力は狙いと
-        // 休みの座標系だけ(回したボーンは使わない)なので、ずれがたまらない。
-        // emit: 狙う射出口の組。先頭の射出口が組の外の連動は狙わず、休みへなめらかに戻る。
+        // 全端末: 追従角を目標へ補間し、ボーンチェーンへ割合配分する。基準座標系のみで計算するためドリフトしない。
+        // emit: 照準対象マスク。先頭射出口が対象外なら滑らかに初期姿勢へ戻る。
         private void StepLinks(float dt, int mode, Vector3 vec, int emit)
         {
             bool on = BoneOn();
@@ -1888,7 +1875,7 @@ namespace Mecaota.Gunner
                 {
                     if (!on || mode == AimNone) continue;
                     for (int j = cs; j < ce; j++) if (chainBone[j] != null) chainBase[j] = chainBone[j].localRotation;
-                    // つかんでいる間は替えない(追従の角度は先頭の射出口の休みの座標系の値なので)。
+                    // 連動中は基準となる初期座標系が変わらないよう先頭射出口を維持する。
                     for (int e = emitterCount - 1; e >= 0; e--) if (linkOf[e] == b && InAim(e, emit)) linkLead[b] = e;
                     linkHeld[b] = true;
                     followYaw[b] = 0f;
@@ -1898,7 +1885,7 @@ namespace Mecaota.Gunner
                 }
                 else
                 {
-                    // Animator が書いたボーンは、それを新しい基準にする(ボーンごと)。
+                    // Animator がボーンを書き換えた場合はその回転を新しい基準とする。
                     for (int j = cs; j < ce; j++)
                     {
                         Transform cb = chainBone[j];
@@ -1916,9 +1903,7 @@ namespace Mecaota.Gunner
                 bool wide = Wide(lead);
                 if (aimed && wide)
                 {
-                    // 狙える角度が 90 度を超える連動: 休みの前から狙いへの最短の回転を「軸と角度」で持つ。
-                    // 追従の2つの値は (角度 × x/ρ, 角度 × y/ρ)(ρ = 狙いの向きの x・y の長さ)。小さい角度では左右・上下と同じ値。
-                    // 左右・上下に分けると休みの後ろ側で左右が +180 と −180 の間を跳ぶが、この形で跳ぶのは真後ろ(円錐の外)の1点だけ。
+                    // 可動域 90°超のリンク: 初期向きからの最短回転を軸と角度で保持する(真後ろの特異点以外でヨー跳びしない)。
                     Vector3 v = Quaternion.Inverse(RestWorld(lead)) * wish;
                     float rho = Mathf.Sqrt(v.x * v.x + v.y * v.y);
                     if (rho > 0.000001f)
@@ -1933,8 +1918,7 @@ namespace Mecaota.Gunner
                     Vector3 v = Quaternion.Inverse(RestWorld(lead)) * wish;
                     ty = Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg;
                     tp = Mathf.Atan2(v.y, Mathf.Sqrt(v.x * v.x + v.z * v.z)) * Mathf.Rad2Deg;
-                    // 暴れ止め: 真上・真下に近い狙いでは左右の角度が定まらないので、左右の目標は今の値のまま保つ。
-                    // 狙える角度が FlipPitch 以下なら |tp| はそれを超えないので、ここは通らない。
+                    // ジンバルガード: 真上/真下付近ではヨーが不定になるため現在値を維持する(可動域 FlipPitch 以下では未使用)。
                     if (tp > FlipPitch || tp < -FlipPitch) ty = followYaw[b];
                 }
                 float dy = ty - followYaw[b];
@@ -1965,19 +1949,18 @@ namespace Mecaota.Gunner
                 float fy = followYaw[b] * k;
                 float fp = followPitch[b] * k;
                 float len = Mathf.Sqrt(fy * fy + fp * fp);
-                // 先頭の射出口の一覧に無いボーンは休みのまま。
+                // 先頭射出口の turns に含まれないボーンは初期姿勢のまま維持する。
                 for (int j = cs; j < ce; j++)
                 {
                     Transform cb = chainBone[j];
                     int row = Row(lead, cb);
                     if (row < 1) continue;
-                    // 鎖全体の回転を、その行の可動域 × 本数で切ってから n 等分する(同じ軸で角度だけ 1/n)。
-                    // 狙える角度が 90 度を超える連動は、2つの値を軸と角度の回転にする。
+                    // チェーン全体の回転上限(可動域 × 本数)でクランプしてから n 等分する。
                     float limit = Value(turnLimits[lead], row, 0f) * cn;
                     float s = len > limit ? limit / len : 1f;
                     Quaternion q = wide ? AxisTurn(fy * s, fp * s) : Quaternion.Euler(-fp * s, fy * s, 0f);
                     if (cn > 1) q = Quaternion.Slerp(Quaternion.identity, q, 1f / cn);
-                    // 回転を先頭の射出口の休みの座標系で表し、ボーンのローカル空間へ移す。
+                    // 回転を先頭射出口の初期座標系から各ボーンのローカル空間へ変換する。
                     Quaternion rel = chainRel[j] * restRel[lead];
                     cb.localRotation = chainBase[j] * rel * q * Quaternion.Inverse(rel);
                     chainWritten[j] = cb.localRotation;
@@ -1985,19 +1968,17 @@ namespace Mecaota.Gunner
             }
         }
 
-        // boneMaxSpeeds を使う追従: 目標へ向かう速度を、速さの上限と加速の上限の中で寄せる。止まれる速さ(残りの角度から)を
-        // 超えないので、目標が止まればほとんど行き過ぎずに追いつく(急に止めないので、わずかに行き過ぎて戻ることはある)。目標が急に跳んでも(相手が瞬間的に動いた、届いた位置が飛んだ)、
-        // 射出口とボーンは上限の速さでなめらかに回る。
+        // boneMaxSpeeds 有効時の追従補間: 速度上限と加速度上限内で目標へ寄せ、減速限界でクランプしてオーバーシュートを抑える。
         private void StepFollowLimited(int b, float ty, float tp, float dy, float dp, float left, float dt)
         {
-            // 処理落ちの長いフレームでも速度が大きく変わらないよう、計算に使う時間を上限で切る。
+            // 長いフレームスパイクで速度が急変しないよう刻み幅を制限する。
             float h = dt < BoneStepMax ? dt : BoneStepMax;
             if (h <= 0f) return;
             int lead = linkLead[b];
             float max = Value(boneMaxSpeeds, lead, 0f);
             float accel = max / BoneRampTime;
             float want = Mathf.Min(Mathf.Max(Value(boneMinSpeeds, lead, 30f), left * Value(boneSmooths, lead, 10f)), max);
-            // 止まれる速さ(連続の式)と、1フレームで残りを越えない速さ(フレームの刻みの式)の両方で切る。
+            // 連続減速の到達可能速度と 1 フレームで目標を越えない速度の両方で上限を抑える。
             want = Mathf.Min(want, Mathf.Sqrt(2f * accel * left));
             want = Mathf.Min(want, left / h);
             float wy = 0f;
@@ -2007,7 +1988,7 @@ namespace Mecaota.Gunner
                 wy = dy / left * want;
                 wp = dp / left * want;
             }
-            // 速度を目標の速度へ、1フレームに accel × h まで寄せる(向きを変える時も加速の上限を守る)。
+            // 目標速度へ向かって accel * h の範囲内で加減速する。
             float cy = wy - followVelYaw[b];
             float cp = wp - followVelPitch[b];
             float change = Mathf.Sqrt(cy * cy + cp * cp);
@@ -2023,8 +2004,7 @@ namespace Mecaota.Gunner
             followPitch[b] = followPitch[b] + followVelPitch[b] * h;
             float ry = ty - followYaw[b];
             float rp = tp - followPitch[b];
-            // 目標を越えた(残りの向きが動く前と逆になった)か、目標のすぐ近くで速さも1フレームで止められるほど小さい時は、
-            // 目標にちょうど合わせて止める(休みへ戻る時は値がちょうど 0 になり、ボーンを放せる)。
+            // 目標通過または停止圏内かつ 1 フレーム減速範囲内のとき、目標値ぴったりで停止する(初期姿勢復帰時に 0 で解放可能にする)。
             bool passed = ry * dy + rp * dp <= 0f;
             float vy = followVelYaw[b];
             float vp = followVelPitch[b];
@@ -2038,7 +2018,7 @@ namespace Mecaota.Gunner
             }
         }
 
-        // emit: 狙う射出口の組。組の外の射出口は狙いなしとして扱う(連動したボーンが戻る間はボーンに従う)。
+        // emit: 照準対象マスク。対象外は照準なし扱い(連動ボーン復帰中はボーンへ追従)。
         private void ApplyAimAll(int mode, Vector3 vec, int emit)
         {
             if (mode == AimNone && !aimedOnce) return;
@@ -2047,8 +2027,7 @@ namespace Mecaota.Gunner
             aimedOnce = any;
         }
 
-        // 連動した射出口は寄せた角度に従う(弾はボーンと一緒に出て、ボーンより先に行かない)。ほかはすぐに向く。
-        // true = 射出口が休みから回されている。
+        // 連動射出口は補間済みボーン角に追従し、非連動は目標へ即時向く。true = 初期向きから回転中。
         private bool AimEmitter(int i, int mode, Vector3 vec)
         {
             Transform m = emitters[i];
@@ -2058,7 +2037,7 @@ namespace Mecaota.Gunner
             Vector3 up = restRot * Vector3.up;
             if (b >= 0 && linkHeld[b] && Wide(linkLead[b]))
             {
-                // 軸と角度の連動: 同じ回転を休みの前と上に掛ける(真上を通っても上の軸が回らない。射出口のロールも最小)。
+                // 軸と角度による回転を前と上の両方に掛け、真上通過時のロール回転を抑える。
                 int lead = linkLead[b];
                 Quaternion leadRest = RestWorld(lead);
                 Quaternion delta = leadRest * AxisTurn(followYaw[b], followPitch[b]) * Quaternion.Inverse(leadRest);
@@ -2072,7 +2051,7 @@ namespace Mecaota.Gunner
                 Quaternion turn = Quaternion.Euler(-fp, followYaw[b], 0f);
                 Quaternion leadRest = RestWorld(lead);
                 Vector3 dir = leadRest * (turn * Vector3.forward);
-                // 暴れ止め: 上下が FlipPitch を超える時は、上の軸をボーンの角度から作る(上の軸と向きが平行になって回らないように)。
+                // ジンバルガード: 上下が FlipPitch 超のとき up ベクトルをボーン角度から算出して平行退化を防ぐ。
                 if (fp > FlipPitch || fp < -FlipPitch) up = leadRest * (turn * Vector3.up);
                 m.rotation = Quaternion.LookRotation(dir, up);
                 return true;
@@ -2081,7 +2060,7 @@ namespace Mecaota.Gunner
             {
                 if (Wide(i))
                 {
-                    // 狙える角度が 90 度を超える射出口: 休みの前から狙いへの最短の回転で向く(頭越しでロールしない)。
+                    // 可動域 90°超の射出口: 初期向きからの最短回転で頭越し時のロールを防ぐ。
                     Quaternion swing = Quaternion.FromToRotation(restRot * Vector3.forward, wish);
                     m.rotation = Quaternion.LookRotation(wish, swing * up);
                     return true;
@@ -2094,8 +2073,7 @@ namespace Mecaota.Gunner
             return false;
         }
 
-        // 暴れ止め(連動していない射出口): wish が休みの向きから上下に FlipPitch を超える時は、前に保った左右の角度で
-        // 上の軸を作る。超えない時は左右の角度を覚えるだけで、上の軸は今までどおり(境目で向きが跳ばない)。
+        // ジンバルガード(非連動射出口): FlipPitch 超のとき保持したヨーで up を生成し、以下ではヨーのみ更新する。
         private Vector3 SteadyUp(int i, Quaternion restRot, Vector3 up)
         {
             Vector3 v = Quaternion.Inverse(restRot) * wish;
@@ -2105,12 +2083,10 @@ namespace Mecaota.Gunner
             return up;
         }
 
-        // 狙える角度が 90 度を超える射出口か。その射出口(と、それを先頭とする連動)は、狙いを「軸と角度」で持つ。
-        // 連動する射出口の狙える角度は、およそ 170 度まで(180 度の真後ろでは軸が決まらない)。
+        // 可動域 90°超の判定。該当射出口(およびリンク)は軸と角度で照準を保持する(連動時は約 170°まで)。
         private bool Wide(int i) { return AimLimit(i) > 90f; }
 
-        // (左右, 上下) の2つの値(度)を、休みの座標系での軸と角度の回転にする。角度 = 2つの値の長さ、軸 = (−上下, 左右, 0)。
-        // 小さい角度では Euler(−上下, 左右, 0) とほぼ同じ向き。
+        // (yaw, pitch) 度を初期座標系での軸・角度回転へ変換する(小角度では Euler(-pitch, yaw, 0) とほぼ等価)。
         private Quaternion AxisTurn(float yaw, float pitch)
         {
             float angle = Mathf.Sqrt(yaw * yaw + pitch * pitch);
@@ -2120,26 +2096,25 @@ namespace Mecaota.Gunner
 
         private float AimLimit(int i) { return Value(turnLimits[i], 0, 0f); }
 
-        // 射出口 i が狙う組に入っているか(0 = 全部)。
+        // 射出口 i が照準対象マスク内なら true(0 = 全射出口)。
         private bool InAim(int i, int mask) { return mask == 0 || (mask & (1 << i)) != 0; }
 
-        // t が射出口 e の一覧の何行目か。-1 = 無い。
+        // t が射出口 e の turns の何行目かを返す(-1 = なし)。
         private int Row(int e, Transform t) { return t != null ? ClaimIndex(t, turns[e], turns[e].Length) : -1; }
 
-        // 狙う組(0 = 全部)のうち、撃ち方が連射の射出口。
+        // 照準対象(0 = 全射出口)のうち fireMode が Stream の射出口マスク。
         private int StreamSet(int aim) { return (aim == 0 ? -1 : aim) & streamMask; }
 
         private bool BoneOn() { return boneMode == 0 ? boneFollow : boneMode == 2; }
 
         // ================= 連射 =================
 
-        // 連射を今(また)始める: 今から出す。
         private void StreamBegin(float now)
         {
             for (int e = 0; e < emitterCount; e++) nextEmitAt[e] = now;
         }
 
-        // 射出口 e の連射の粒子を消す(StopFire、ClearHits)。
+        // 射出口 e の連射パーティクルを消去する(StopFire / ClearHits 用)。
         private void StreamClear(int e)
         {
             if (!StreamAny(e)) return;
@@ -2148,16 +2123,13 @@ namespace Mecaota.Gunner
             StreamForget(e);
         }
 
-        // 全員、狙いの後: 出す、経路を古くする。持ち主で当たり判定が on なら、経路が最初に当たった所を記録する。
-        // mask = 粒子を出す射出口の組(ビット e = 射出口 e)。組の外の射出口は新しく出さないが、
-        // もう飛んでいる粒子は今までどおり進み、当たる。collide = 当たりを記録する射出口の組(0 = どれも記録しない)。
         private void StreamStep(float now, bool owner, int collide, int mask)
         {
             for (int e = 0; e < emitterCount; e++)
             {
                 if (emitters[e] == null) continue;
                 bool emitHere = streamOn && (mask & (1 << e)) != 0;
-                if (emitHere && flightOn[e]) nextEmitAt[e] = now; // 単発が粒子を使っている。追いつかずに再開する
+                if (emitHere && flightOn[e]) nextEmitAt[e] = now; // 単発が粒子を使用中のため追いつかずに再開
                 else if (emitHere)
                 {
                     float interval = 1f / streamRates[e];
@@ -2165,14 +2137,13 @@ namespace Mecaota.Gunner
                     while (now >= nextEmitAt[e] && k < CatchUpMax) { StreamEmit(e, now); nextEmitAt[e] += interval; k++; }
                     if (now >= nextEmitAt[e]) nextEmitAt[e] = now + interval;
                 }
-                else if (streamOn) nextEmitAt[e] = now; // 組の外: 組に戻った時に追いつきで続けて出さない
+                else if (streamOn) nextEmitAt[e] = now; // 対象外: 復帰時に溜まった分を一気に出さない
                 StreamAge(e, now);
                 if (owner && (collide & (1 << e)) != 0 && streamActive[e]) StreamCollide(e, now);
                 checkFrom[e] = now;
             }
         }
 
-        // 射程を越えた経路を捨てる。
         private void StreamAge(int e, float now)
         {
             int at = e * cap;
@@ -2188,7 +2159,7 @@ namespace Mecaota.Gunner
             streamActive[e] = any;
         }
 
-        // 持ち主: 生きている経路ごとに、前に確かめた後に飛んだ区間を判定する。時間で一番早い接触を採る。
+        // オーナー: 生存中の経路ごとに前フレームからの移動区間を判定し、最速ヒット時刻の接触を採用する。
         private void StreamCollide(int e, float now)
         {
             if (now < nextHitAt[e]) return;
@@ -2208,7 +2179,7 @@ namespace Mecaota.Gunner
                 if (when >= bestWhen) continue;
                 bestWhen = when;
                 bestQ = q;
-                // 判定の結果は次の判定で上書きされる: 一番よいものを今残す。
+                // 次の Cast で cast* が上書きされるため、現時点の最良結果を退避する。
                 KeepCast();
             }
             if (bestQ < 0) return;
@@ -2217,7 +2188,6 @@ namespace Mecaota.Gunner
             nextHitAt[e] = now + streamHitIntervals[e];
         }
 
-        // 射出口の今の姿勢(このフレームで狙わせた)から粒子を1つ。
         private void StreamEmit(int e, float now)
         {
             ParticleSystem ps = Particles(shotParticles, e);
@@ -2240,10 +2210,10 @@ namespace Mecaota.Gunner
         private void UseStreamLook(int e, ParticleSystem ps)
         {
             look[e] = true;
-            // 粒子は Emit からだけ出す。Play で作ったときのバーストを出してはいけない。
+            // Emit() のみで放出するため、Play() 時の自動バーストを無効化する。
             ParticleSystem.EmissionModule emission = ps.emission;
             emission.enabled = false;
-            // 作ったときの当たり判定を残し、連射(水)が壁で自然に終わるようにする。
+            // 元の Collision 設定を維持し、連射パーティクルが壁などで止まるようにする。
             ParticleSystem.CollisionModule collision = ps.collision;
             collision.enabled = baseCollision[e];
             ParticleSystem.MainModule main = ps.main;
@@ -2264,7 +2234,7 @@ namespace Mecaota.Gunner
             return false;
         }
 
-        // ================= 小さな補助 =================
+        // ================= ヘルパー =================
 
         private bool ValidEmitter(int e) { return e >= 0 && e < emitterCount && emitters[e] != null; }
 
@@ -2278,7 +2248,7 @@ namespace Mecaota.Gunner
 
         private int Number(int[] a, int e, int empty) { return a != null && e >= 0 && e < a.Length ? a[e] : empty; }
 
-        // パーティクルを入れていない射出口は弾が見えないので、物には当てない(人には当たる)。
+        // shotParticle 未設定の射出口はワールドコライダーへ当てない(プレイヤー判定のみ行う)。
         private int HitMask(int e)
         {
             ParticleSystem ps = Particles(shotParticles, e);
@@ -2289,7 +2259,7 @@ namespace Mecaota.Gunner
 
         public float _Range(int e) { return Value(maxRanges, e, 30f); }
 
-        /// <summary>使う射出口の数(emitters の長さ。最大 MaxEmitters)。</summary>
+        /// <summary>有効な射出口数(emitters 長、最大 MaxEmitters)。</summary>
         public int _EmitterCount() { return emitterCount; }
     }
 }

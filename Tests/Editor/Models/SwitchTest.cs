@@ -1,7 +1,7 @@
-// 狙える角度 120 度の連動で、見張り → 球 → 見張りと狙いを切り替えた時のボーンの動きを確かめる。
-// 見張りも球も点での狙いなので、どちらも軸と角度で追い、切り替えても表し方は変わらない。
-// 合格の条件: 1フレームあたりのボーンの跳びが 0.5 度未満で、追いついた後の球の向きが狙いと一致すること。
-// 見るもの: 1フレームのボーンの回転の変化が、追従の値の動き(と上限の丸め)で説明できる大きさを超えた分(跳び)。
+// 照準上限 120 度のボーン連動において、GunnerAutoAim → GunnerHandController → GunnerAutoAim と照準元を切り替えた際のボーン連続性を検証する。
+// いずれもワールド座標点照準 (AimTarget) のため、軸角表現のまま方式切り替えなしで追従する。
+// 合格条件: 1 フレームあたりのボーン角度ジャンプが 0.5 度未満、かつ追従完了後の照準誤差が許容値以内であること。
+// 計測項目: 1 フレームのボーン回転変化量のうち、追従ステップ幅と丸め誤差で説明できる上限を超えた差分 (角度ジャンプ)。
 using System;
 using System.Numerics;
 using System.Text;
@@ -45,7 +45,7 @@ namespace Mecaota.Gunner.Tests.Models
             ty = 0f; tp = 0f;
             if (rho > 0.000001f) { float th = (float)Math.Atan2(rho, v.Z) / Deg; ty = th * v.X / rho; tp = th * v.Y / rho; }
         }
-        // 見張りが watchDir を2秒狙い、球が ballDir を2秒狙い、また見張りに戻って2秒。返り値 = 跳びの最大(度)。
+        // GunnerAutoAim 相当で watchDir を 2 秒、GunnerHandController 相当で ballDir を 2 秒、再び watchDir を 2 秒照準し、最大角度ジャンプ (度) を返す。
         static float Run(Vector3 watchDir, Vector3 ballDir, int n, out float ballDirErr)
         {
             float yawLim = 30f * n, upLim = 25f * n, downLim = 12f * n;
@@ -66,7 +66,7 @@ namespace Mecaota.Gunner.Tests.Models
                 Quaternion bone = AxisTurn(cy, cp);
                 if (n > 1) bone = Quaternion.Slerp(Quaternion.Identity, bone, 1f / n);
                 float change = QAngle(prevBone, bone);
-                // 追従の値の動きで説明できる大きさ(1フレームの値の動き ÷ ボーンの数 + 余裕)。超えた分が跳び
+                // 1 フレームの追従角移動量をボーン本数で割った値に微小余裕を加え、それを超えた回転変化を角度ジャンプとみなす
                 float allowed = Math.Min(left, step) / n + 0.05f;
                 if (frame > 0) maxJump = Math.Max(maxJump, change - allowed);
                 prevBone = bone;

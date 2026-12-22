@@ -3,18 +3,17 @@ using VRC.SDKBase;
 
 namespace Mecaota.Gunner
 {
-    // 撃っている間、ローカルのプレイヤーをその場に留める。VRChat の Immobilize だけを使い、歩く・走る速さは変えないので、
-    // その速さを読むスクリプト(例:「何かに捕まっている」の判定)を惑わせない。
+    // 射撃中、ローカルプレイヤーを Immobilize で固定する。移動速度は変更しないため、移動速度を参照する他スクリプトと干渉しない。
     [UdonBehaviourSyncMode(BehaviourSyncMode.NoVariableSync)]
     public class GunnerMoveHold : UdonSharpBehaviour
     {
         public bool holdWhileActive = true;
 
-        // true の間、_Release は Immobilize を on のままにする。Immobilize は回数ではなく1つのフラグなので、ここで外すと
-        // ほかのもの(座席、罠)が留めているプレイヤーまで放してしまう。そのほかのものがこのフラグを書く。
+        // true の間、_Release() でも Immobilize を解除しない。Immobilize は単一フラグのため、
+        // 座席など他ギミックが固定中のプレイヤーを誤って解放しないよう外部からこのフラグで制御する。
         public bool releaseBlocked;
 
-        [System.NonSerialized] public bool holding;    // この部品が Immobilize を on にして、まだ戻していない
+        [System.NonSerialized] public bool holding;    // このコンポーネントが Immobilize を有効化し、まだ解除していない状態
 
         public void _Hold()
         {

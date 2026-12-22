@@ -3,13 +3,13 @@ using UnityEngine;
 
 namespace Mecaota.Gunner
 {
-    // 射出口1つの設定。GunnerController が起動時に読む。
+    // 射出口 1 つの設定。GunnerController が Init() で読み込む。
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class GunnerEmitter : UdonSharpBehaviour
     {
-        public Transform[] turns = new Transform[0];  // 1行目 = 射出の向き(+Z = 休み方向)、以降 = 先端 → 根元のボーン
+        public Transform[] turns = new Transform[0];  // 1 行目 = 発射位置・照準(+Z = 初期向き)、2 行目以降 = 先端 → 根元のボーン
         public float[] turnLimits = new float[0];    // 行ごとの可動域(度)
-        public ParticleSystem shotParticle;       // World シミュレーション空間
+        public ParticleSystem shotParticle;       // Simulation Space は World
         public int fireMode = GunnerController.FireSingle;
 
         public AudioSource fireSource;
@@ -36,7 +36,7 @@ namespace Mecaota.Gunner
         public float boneMinSpeed = 30f;
         public float boneMaxSpeed;
 
-        // 点検の「直す」が turns・turnLimits へ移す読み元。次に互換を切る版で消す。
+        // 旧フィールド。Check の Fix で turns / turnLimits へ移行するための保持用(次回破壊的変更で削除)。
         [HideInInspector] public Transform pivot;
         [HideInInspector] public Transform[] linkBones = new Transform[0];
         [HideInInspector] public float aimMaxAngle;

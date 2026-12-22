@@ -9,9 +9,9 @@ using UnityEngine;
 namespace Mecaota.Gunner.EditorTools
 {
     /// <summary>
-    /// gunner の全部品で共通のインスペクタの並び: U# のヘッダ、上に点検の行、フィールド(ラベルと説明はすべて
-    /// 文字列表から。キーは "&lt;Type&gt;.&lt;field&gt;")、下に言語の選択。
-    /// "&lt;key&gt;.opt" の項目("A|B|C")がある int のフィールドは選択式で描く。
+    /// Gunner コンポーネント共通のインスペクター基底クラス。
+    /// UdonSharp ヘッダ、バリデーションチェック結果、ローカライズテーブル (strings.tsv、キー形式 "&lt;Type&gt;.&lt;field&gt;") に基づく各フィールド、言語選択 UI の順で描画する。
+    /// "&lt;key&gt;.opt" ("A|B|C" 形式) が定義された int フィールドはポップアップで表示する。
     /// </summary>
     public abstract class GunnerInspectorBase : Editor
     {
@@ -28,7 +28,7 @@ namespace Mecaota.Gunner.EditorTools
             string about = TypeName + ".about";
             if (GunnerL10n.Tr(about) != about) EditorGUILayout.LabelField(GunnerL10n.Tr(about), EditorStyles.wordWrappedMiniLabel);
 
-            // 最初の1つだけでなく、選んだオブジェクトをすべて点検する。
+            // 複数選択時は先頭だけでなく選択中の全コンポーネントをチェックする。
             checks.Clear();
             foreach (var t in targets) checks.AddRange(GunnerChecks.Run(t as Component));
             if (GunnerChecks.DrawRows(checks, targets.Length > 1)) GUIUtility.ExitGUI();
@@ -47,7 +47,7 @@ namespace Mecaota.Gunner.EditorTools
             GunnerL10n.DrawLanguagePopup();
         }
 
-        /// <summary>既定の中身: 見えるシリアライズ済みフィールドを宣言順にすべて。</summary>
+        /// <summary>既定の描画内容。表示対象のシリアライズ済みフィールドを宣言順に描画する。</summary>
         protected virtual void DrawBody()
         {
             var it = serializedObject.GetIterator();
@@ -80,7 +80,7 @@ namespace Mecaota.Gunner.EditorTools
             return p;
         }
 
-        // フィールドの文がある最も派生した型を使う。ほかのパッケージの派生クラスは基底のラベルをそのまま使える。
+        // 継承階層を下位からたどり、ローカライズキーが存在する最も具体的な型名を採用する (外部パッケージの派生クラスが基底のラベルを継承できるようにするため)。
         string KeyFor(string field)
         {
             for (var t = target.GetType(); t != null && t != typeof(UdonSharpBehaviour); t = t.BaseType)
@@ -94,8 +94,8 @@ namespace Mecaota.Gunner.EditorTools
         readonly Dictionary<string, ReorderableList> lists = new Dictionary<string, ReorderableList>();
 
         /// <summary>
-        /// VRC Constraint の Sources の形の一覧(並べ替え・+/−・1 行)。side は main と同じ番号で動く並列配列で、行の右に描く。
-        /// 足した行は空にし、side には sideNew を入れる(Unity は前の行の値を写すため)。
+        /// 並べ替え・追加・削除に対応した配列リストを描画する。
+        /// side を指定すると同インデックスで連動する並列配列を行右端に描画し、要素追加時は前要素の複製を避けて null と sideNew で初期化する。
         /// </summary>
         protected void ListField(string main, Func<SerializedProperty, int, GUIContent> rowLabel = null, int max = int.MaxValue, string side = null, float sideNew = 0f)
         {
@@ -137,7 +137,7 @@ namespace Mecaota.Gunner.EditorTools
                         s.arraySize = l.count;
                         s.GetArrayElementAtIndex(l.count - 1).floatValue = sideNew;
                     },
-                    // 一覧から外すだけで、GameObject は消さない。
+                    // 配列から要素参照のみを削除し、参照先の GameObject 自体は削除しない。
                     onRemoveCallback = l =>
                     {
                         var s = Side();
@@ -189,7 +189,7 @@ namespace Mecaota.Gunner.EditorTools
     [CustomEditor(typeof(GunnerMoveHold)), CanEditMultipleObjects]
     public class GunnerMoveHoldEditor : GunnerInspectorBase { }
 
-    // ほかのパッケージの受け手も、独自のエディタが無ければ同じ並びになる。
+    // 外部パッケージの GunnerHitReceiver 派生クラスにも、独自 CustomEditor が無ければ共通レイアウトを適用する。
     [CustomEditor(typeof(GunnerHitReceiver), true), CanEditMultipleObjects]
     public class GunnerHitReceiverEditor : GunnerInspectorBase { }
 }

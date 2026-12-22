@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Mecaota.Gunner.EditorTools
 {
-    /// <summary>GunnerController のインスペクタ(射出口の一覧と共通の設定)。</summary>
+    /// <summary>GunnerController のカスタムインスペクター (射出口一覧と共通設定)。</summary>
     [CustomEditor(typeof(GunnerController)), CanEditMultipleObjects]
     public class GunnerControllerEditor : GunnerInspectorBase
     {

@@ -4,16 +4,15 @@ using VRC.SDKBase;
 
 namespace Mecaota.Gunner
 {
-    // 入力だけを読む: ピックアップを持つ手とトリガー。VRC_Pickup の GameObject に置く必要がある。
-    // ピックアップのイベントは、そこにある behaviour にしか届かないため。
+    // VRC_Pickup の持ち手とトリガー入力のみを検出する。Pickup イベントを受信するため VRC_Pickup と同じ GameObject に配置する。
     [UdonBehaviourSyncMode(BehaviourSyncMode.NoVariableSync)]
     public class GunnerPickupInput : UdonSharpBehaviour
     {
         public const int HandLeft = 0, HandRight = 1, HandEither = 2;
 
         public GunnerHandController controller;
-        public VRC_Pickup pickup;                 // 空 = この GameObject の VRC_Pickup
-        public int hand = HandLeft;               // VR だけ: 撃ってよい手。デスクトップは手が1つ
+        public VRC_Pickup pickup;                 // 空なら同じ GameObject の VRC_Pickup を取得
+        public int hand = HandLeft;               // VR 時のみ有効な撃てる手。デスクトップはどちらの手でも可
 
         [System.NonSerialized] public bool held;
 
@@ -24,7 +23,7 @@ namespace Mecaota.Gunner
             if (pickup == null) pickup = (VRC_Pickup)GetComponent(typeof(VRC_Pickup));
         }
 
-        // ローカルのプレイヤーが撃ってよい手で持っている時に true(デスクトップ: 持っていればいつでも)。
+        // ローカルプレイヤーが許可された手で所持中なら true(デスクトップは所持中なら常に true)。
         public bool _Allowed()
         {
             if (!held || pickup == null) return false;

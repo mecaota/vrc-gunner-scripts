@@ -8,7 +8,7 @@ using E = Mecaota.Gunner.EditorTools.GunnerCheckLevel;
 
 namespace Mecaota.Gunner.EditorTools
 {
-    /// <summary>gunner 自身の部品の点検。</summary>
+    /// <summary>Gunner パッケージ標準コンポーネントのバリデーションチェック。</summary>
     [InitializeOnLoad]
     public sealed class GunnerBuiltinChecks : IGunnerCheckProvider
     {
@@ -27,7 +27,7 @@ namespace Mecaota.Gunner.EditorTools
             }
         }
 
-        // ---------------- rig ----------------
+        // ---------------- GunnerController ----------------
 
         static void Rig(GunnerController rig, List<GunnerCheck> into)
         {
@@ -40,7 +40,7 @@ namespace Mecaota.Gunner.EditorTools
                 into.Add(new GunnerCheck(E.Error, "check.rig.null_emitter", rig,
                     () => GunnerEditorUtil.Edit(rig, so => GunnerEditorUtil.RemoveNulls(so, "muzzles"))));
 
-            // 着弾音の音源は当たった点へ動かすので、rig の下にあると鳴っている間に rig と一緒に動き、rig や射出口に付けるとそれごと動かしてしまう。
+            // 着弾音用 AudioSource は着弾点へ移動させるため、rig 配下では再生中に rig の移動へ追従し、rig や射出口と同一 GameObject では本体ごと移動させてしまう。
             foreach (var source in muzzles.Where(m => m != null).Select(m => m.impactSource).Distinct())
                 if (source != null && source.transform.IsChildOf(rig.transform))
                     into.Add(new GunnerCheck(E.Warning, "check.rig.impact_in_rig", source, null, source.name));
@@ -85,10 +85,10 @@ namespace Mecaota.Gunner.EditorTools
             }
         }
 
-        // エディターの空の参照(fake null)を本物の null にそろえる。タプルの比較は両者を等しいとみなさない。
+        // UnityEngine.Object の未割り当て/破棄参照 (fake null) を C# の null に正規化する。ValueTuple の比較では両者が等価とみなされないため。
         static Motion Real(Motion m) { return m != null ? m : null; }
 
-        // 押した後に射出口やクリップを変えると、撃つ前のアニメが流れないか、別の射出口のアニメが流れる。
+        // Animator 同期後に射出口構成やクリップを変更すると、発射前アニメが再生されない、または別射出口のアニメが再生される不整合が起きる。
         static void PreFireSynced(GunnerController rig, GunnerEmitter[] muzzles, List<GunnerCheck> into)
         {
             var controller = GunnerAnimatorSync.ControllerOf(rig);
@@ -104,7 +104,7 @@ namespace Mecaota.Gunner.EditorTools
                 {
                     var pre = t.destinationState;
                     if (pre == null || t.conditions.Length == 0 || !names.Contains(t.conditions[0].parameter)) continue;
-                    // 抜ける遷移に条件があるのは 0.18.0 までの形。
+                    // 旧形式のステートマシンでは終了遷移に条件が付いているため、未再同期として不一致扱いにする。
                     if (pre.transitions.Length == 0 || pre.transitions[0].conditions.Length > 0) continue;
                     var after = pre.transitions[0].destinationState;
                     have.Add((t.conditions[0].parameter, Real(pre.motion), after != null ? Real(after.motion) : null));
@@ -116,12 +116,12 @@ namespace Mecaota.Gunner.EditorTools
 
         const int LongChain = 6;
 
-        // 鎖は同じ先端のボーンを持つ射出口で共有する。別の鎖にも入っているボーンは、回転が二重に書かれる。
+        // ボーンチェーンは同一先端ボーンを持つ射出口間で共有される。別チェーンに重複して含まれるボーンがあると回転が二重に適用される。
         static void SharedBones(GunnerController rig, List<GunnerCheck> into)
         {
             var muzzles = (rig.muzzles ?? new GunnerEmitter[0]).Where(m => GunnerEmitterEditor.Tip(m) != null).ToList();
             var tips = new HashSet<Transform>(muzzles.Select(GunnerEmitterEditor.Tip));
-            var chainOf = new Dictionary<Transform, Transform>(); // 先端より上のボーン → その鎖の先端のボーン
+            var chainOf = new Dictionary<Transform, Transform>(); // 上位ボーン -> 所属チェーンの先端ボーン
             var counts = new Dictionary<Transform, int>();
             foreach (var m in muzzles)
             {
@@ -142,13 +142,13 @@ namespace Mecaota.Gunner.EditorTools
             }
             foreach (var pair in counts)
             {
-                int total = pair.Value + 1; // 先端のボーンを含む
+                int total = pair.Value + 1; // 先端ボーンを含む総数
                 if (total > LongChain)
                     into.Add(new GunnerCheck(E.Warning, "check.rig.chain_long", rig, null, pair.Key.name + " (" + total + ")"));
             }
         }
 
-        // ---------------- 射出口 ----------------
+        // ---------------- GunnerEmitter ----------------
 
         static void Emitter(GunnerEmitter m, List<GunnerCheck> into)
         {
@@ -187,7 +187,7 @@ namespace Mecaota.Gunner.EditorTools
             if (impact != null && impact.main.simulationSpace != ParticleSystemSimulationSpace.World)
                 into.Add(new GunnerCheck(E.Error, "check.particle.not_world", impact, () => GunnerEditorUtil.MakeWorldSpace(impact), impact.name));
 
-            // 連動する射出口の狙える角度は、およそ 170 度まで(180 度の真後ろでは回す軸が決まらず、ボーンが跳ぶ)。
+            // ボーン連動する射出口の照準角度上限は 170 度まで。180 度付近では回転軸が一意に定まらずボーンが急反転するおそれがある。
             const float LinkMax = 170f;
             float angle = GunnerEmitterEditor.AimLimit(m);
             if (angle > 180f)
@@ -204,7 +204,7 @@ namespace Mecaota.Gunner.EditorTools
             LinkBones(m, into);
         }
 
-        // 実行時は、赤のボーンを無視して残りで鎖を作る。
+        // 実行時はエラー対象のボーンを無視し、有効なボーンのみでチェーンを構成する。
         static void LinkBones(GunnerEmitter m, List<GunnerCheck> into)
         {
             var bones = m.turns ?? new Transform[0];
@@ -237,7 +237,7 @@ namespace Mecaota.Gunner.EditorTools
             GunnerEditorUtil.RemoveAt(so.FindProperty("turns"), row);
         }
 
-        // 古い欄(pivot・linkBones・aimMaxAngle・boneYawMax)があれば一覧へ移す。無ければ 1 行目に射出口自身を入れる。
+        // 旧フィールド (pivot / linkBones / aimMaxAngle / boneYawMax) が残っていれば turns / turnLimits へ移行する。未設定なら 1 行目に射出口自身を設定する。
         static void FixTurns(GunnerEmitter m, SerializedObject so)
         {
             var turns = so.FindProperty("turns");
@@ -259,7 +259,7 @@ namespace Mecaota.Gunner.EditorTools
 
         static bool IsStream(GunnerController rig, int i) => rig.muzzles != null && i < rig.muzzles.Length && rig.muzzles[i] != null && rig.muzzles[i].fireMode == GunnerController.FireStream;
 
-        // mask: 数える射出口の組(0 = 全部)。
+        // mask: 集計対象の射出口ビットマスク (0 = 全射出口)。
         static int StreamCount(GunnerController rig, int mask)
         {
             int count = rig.muzzles != null ? Mathf.Min(rig.muzzles.Length, GunnerController.MaxEmitters) : 0;
@@ -277,7 +277,7 @@ namespace Mecaota.Gunner.EditorTools
             });
         }
 
-        // ---------------- 手持ち ----------------
+        // ---------------- GunnerHandController / GunnerPickupInput ----------------
 
         static void Hand(GunnerHandController hand, List<GunnerCheck> into)
         {
@@ -319,7 +319,7 @@ namespace Mecaota.Gunner.EditorTools
             }
         }
 
-        // 全部の射出口のパーティクルの Collision > Collides With から layer を外す。
+        // 全射出口の shotParticle の Collision > Collides With から指定レイヤーを除外する。
         static void ExcludeLayer(GunnerController rig, int layer)
         {
             foreach (var muzzle in rig.muzzles ?? new GunnerEmitter[0])

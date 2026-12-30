@@ -1,5 +1,8 @@
 # Gunner
 
+> [!NOTE]
+> 開発は複数パッケージをまとめたモノレポ [vrc-scripts](https://github.com/mecaota/vrc-scripts) へ移行中です。1.0.0 になるまでは、このリポジトリと vrc-scripts の両方を更新します。VCC / ALCOM に登録済みの URL は、そのまま使えます。
+
 VRChat ワールド(UdonSharp)向けの汎用プロジェクタイル発射ライブラリです。
 
 - 射出口(`GunnerEmitter`)、照準、単発射撃、連射を提供します

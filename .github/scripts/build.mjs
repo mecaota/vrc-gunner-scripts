@@ -4,6 +4,7 @@
 // 環境変数:
 //   GITHUB_REPOSITORY  リポジトリの owner/name(GitHub Actions では自動で入る)
 //   GITHUB_TOKEN       GitHub API に使うトークン(任意。回数の上限が上がる)
+//   UPSTREAM_LISTING_URL  モノレポ(vrc-scripts)の index.json。そこで出した版もこの listing に載せる(任意)
 //   PACKAGE_NAME       配布ページに出す VPM パッケージの id(例 com.mecaota.gunner)
 //   LISTING_URL        index.json の公開 URL(必須。例 https://github.pito.run/vrc-gunner-scripts/index.json。
 //                      github.io の URL は http に飛ぶので使えない)
@@ -30,6 +31,7 @@ const repo = requireEnv('GITHUB_REPOSITORY');
 const [owner] = repo.split('/');
 const packageName = process.env.PACKAGE_NAME || '';
 const listingUrl = requireEnv('LISTING_URL');
+const upstreamListingUrl = process.env.UPSTREAM_LISTING_URL || '';
 const siteDir = path.resolve(root, process.env.SITE_DIR || '_site');
 const defaultBranch = process.env.DEFAULT_BRANCH || 'main';
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
@@ -50,7 +52,8 @@ async function main() {
   const releases = await fetchReleases();
   console.log(`Found ${releases.length} release(s)`);
 
-  const manifests = await collectManifests(releases);
+  // 同じ版が両方にあるときは後ろが勝つ。どちらの URL でも同じ zip になるよう、モノレポ側を後ろに置く
+  const manifests = [...await collectManifests(releases), ...await fetchUpstreamManifests()];
   if (manifests.length === 0) {
     console.warn('No package zip with a package.json was found in the releases.');
   }
@@ -102,6 +105,31 @@ async function fetchReleases() {
     }
   }
   return releases.filter((release) => !release.draft);
+}
+
+// モノレポの listing から、このパッケージと、その依存のうちモノレポにあるパッケージの全版を取る。
+// 取れないときは、載っていた版を消した listing を公開しないよう、ここで止める
+async function fetchUpstreamManifests() {
+  if (!upstreamListingUrl) {
+    return [];
+  }
+  const response = await fetch(upstreamListingUrl);
+  if (!response.ok) {
+    throw new Error(`Could not fetch ${upstreamListingUrl}: ${response.status} ${response.statusText}`);
+  }
+  const { packages } = await response.json();
+  if (!packages?.[packageName]) {
+    throw new Error(`${packageName} is not in ${upstreamListingUrl}`);
+  }
+  const names = new Set([packageName]);
+  for (const name of names) { // 走査中に足した名前も順に回る
+    for (const manifest of Object.values(packages[name].versions)) {
+      for (const dependency of Object.keys(manifest.vpmDependencies ?? {})) {
+        if (packages[dependency]) names.add(dependency);
+      }
+    }
+  }
+  return [...names].flatMap((name) => Object.values(packages[name].versions));
 }
 
 async function collectManifests(releases) {
